@@ -7,7 +7,8 @@
 //                                             flows behind them, what to change or retire, scenarios with no check, flows
 //                                             no spec links to, and the verify.sh command that runs them
 //   node scripts/amk/specs.js flow <id>        write .maestro/<id>.yaml with a "# Scenario" block for each scenario; with a
-//                                             flow already there, list the blocks it's missing instead
+//                                             flow already there, list the blocks it's missing instead. --flavor <name>:
+//                                             in .maestro/<name>/, where an app's other flavor keeps its flows
 //   node scripts/amk/specs.js status           each spec's status and task progress, the living spec's size, and the plan's
 //                                             features (specs/plan.md on the plan branch): where each stands, and sizes
 //   node scripts/amk/specs.js check --plan     the plan: its features table, each planned spec, and what they get wrong
@@ -88,7 +89,10 @@ function flowBlocks(text) {
 const blockFor = (bs, n, name) => (n && bs.find(b => b.n === n)) || bs.find(b => same(b.name, name));
 // the flows verify.sh runs (not the copies it makes for a moment, .amk-*), and a spec's: those named <id>…
 const allFlows = (dir = '.maestro') => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /\.ya?ml$/.test(f) && !f.startsWith('.amk-')).sort() : []);
-const flowsOf = (id, flows) => flows.filter(f => f.toLowerCase().startsWith(id.toLowerCase()));
+// and the flows of an app's other flavors or schemes, in a folder of their own (.maestro/manager/), as manager/<file>
+const variantFlows = () => (fs.existsSync('.maestro') ? fs.readdirSync('.maestro', { withFileTypes: true })
+  .filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'subflows').flatMap(e => allFlows(`.maestro/${e.name}`).map(f => `${e.name}/${f}`)) : []);
+const flowsOf = (id, flows) => flows.filter(f => path.basename(f).toLowerCase().startsWith(id.toLowerCase()));
 // a flow's tags, from its header: tags: [smoke, login], or one a line below tags:
 function tagsOf(text) {
   const head = text.replace(/\r\n/g, '\n').split(/^---\s*$/m)[0].split('\n');
@@ -334,7 +338,7 @@ function merge(given) {
 const stateOf = p => { const s = (/^Status:\s*(.*?)\s*$/m.exec(p) || [])[1] || ''; return !s || s.startsWith('<') ? 'not started' : s; };
 
 function status() {
-  if (branch() === 'plan') { planStatus(); return 0; }
+  if (branch() === 'plan') { planStatus(); console.log(`\nThis folder is for planning. Features are built in ${buildHere()}.`); return 0; }
   const rows = specDirs().map(name => {
     const dir = `specs/${name}`;
     const progress = read(`${dir}/progress.md`);
@@ -431,7 +435,7 @@ function tests(id) {
   // the requirements this change modifies or removes: what tests them now tests the old behavior
   const replaced = own ? own.sections.filter(s => s.op !== 'ADDED').flatMap(s => s.blocks.map(b => ({ op: s.op, area: s.area, name: b.name }))) : [];
   const isReplaced = r => replaced.some(x => x.area === r.area && key(x.name) === key(r.name));
-  const flows = allFlows();
+  const flows = [...allFlows(), ...variantFlows()];
   const jest = jestTests();
   const memo = (fn, m = new Map()) => k => (m.has(k) ? m.get(k) : m.set(k, fn(k)).get(k));
   const specScenarios = memo(s => scenarios(read(`specs/${s}/requirements.md`) || ''));
@@ -476,12 +480,12 @@ function tests(id) {
 }
 
 // a flow to start from: a block for each scenario with its steps as comments and a screenshot, its assertion left to write
-function flow(id) {
+function flow(id, variant) {
   const text = read(`specs/${id}/requirements.md`);
   if (text === null) { console.error(`specs/${id}/requirements.md: not found`); return 1; }
   const list = scenarios(text);
   if (!list.length) { console.error(`specs/${id}/requirements.md has no scenarios yet`); return 1; }
-  const mine = flowsOf(id, allFlows());
+  const mine = flowsOf(id, [...allFlows(), ...variantFlows()]);
   if (mine.length) {
     const missing = list.filter(s => !blockFor(mine.flatMap(f => flowBlocks(read(`.maestro/${f}`) || '')), s.n, s.name));
     console.log(`${mine.map(f => `.maestro/${f}`).join(', ')} already there, so nothing was written. ${missing.length
@@ -495,11 +499,12 @@ function flow(id) {
   const slug = s => norm(s).replace(/ /g, '-').slice(0, 40).replace(/-+$/, '');
   const body = list.flatMap(s => [`# Scenario ${s.n}: ${s.name}`, ...s.steps.map(l => `#   ${l}`),
     '# - tapOn:', '#     id: "<testID>"', '# - assertVisible:', '#     id: "<testID of what THEN expects>"', `- takeScreenshot: ${id}-${s.n}-${slug(s.name)}`]);
-  fs.mkdirSync('.maestro', { recursive: true });
-  fs.writeFileSync(`.maestro/${id}.yaml`, `${[`# specs/${id}: a block per scenario. Write its steps and its assertion (left as comments here): until then`,
+  const file = `.maestro/${variant ? `${variant}/` : ''}${id}.yaml`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${[`# specs/${id}: a block per scenario. Write its steps and its assertion (left as comments here): until then`,
     '# rn-check warns that the scenario has no assertion. How to write them: specs/_templates/flow.yaml',
     ...(from >= 0 && to > from ? tpl.slice(from, to) : ['appId: ${APP_ID}', '---', '- launchApp']), ...body].join('\n')}\n`);
-  console.log(`.maestro/${id}.yaml: a block for each of the ${list.length} scenarios, with its screenshot. Write each one's steps and the assertion for its THEN.`);
+  console.log(`${file}: a block for each of the ${list.length} scenarios, with its screenshot. Write each one's steps and the assertion for its THEN.`);
   return 0;
 }
 
@@ -860,8 +865,14 @@ function branchFeature(id) {
   return 0;
 }
 
+// the app's folder, where features are built: this repository's first checkout not on the plan branch (the main one)
+const appFolder = () => (git('worktree', 'list', '--porcelain') || '').split(/\n\s*\n/)
+  .map(b => ({ dir: (/^worktree (.+)$/m.exec(b) || [])[1], branch: (/^branch refs\/heads\/(.+)$/m.exec(b) || [])[1] }))
+  .filter(t => t.dir && t.branch !== 'plan').map(t => t.dir)[0] || null;
+const buildHere = () => { const dir = appFolder(); return dir ? `the app's folder, ${dir}: open a session there, then /m-feature build (or m-continue)` : 'a folder on main or a feature branch'; };
+
 function start(want) {
-  if (branch() === 'plan') { console.error('This folder is on the plan branch: build in a folder on main or a feature branch.'); return 1; }
+  if (branch() === 'plan') { console.error(`This folder is on the plan branch, for planning: build in ${buildHere()}.`); return 1; }
   if (git('status', '--porcelain', '--untracked-files=no')) { console.error('Commit the changes here first (git status): a feature starts from a clean folder.'); return 1; }
   fetchOrigin();
   const ref = planRef();
@@ -993,7 +1004,7 @@ if (require.main === module) {
   } else if (cmd === 'tests') {
     process.exitCode = args[0] && branch() === 'plan' ? testsOnMain(args[0]) : tests(args[0]);
   } else if (cmd === 'flow' && args[0]) {
-    process.exitCode = flow(args[0]);
+    process.exitCode = flow(args[0], args.includes('--flavor') ? args[args.indexOf('--flavor') + 1] : null);
   } else if (cmd === 'status') {
     process.exitCode = status();
   } else if (cmd === 'start') {

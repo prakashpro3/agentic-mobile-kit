@@ -150,7 +150,9 @@ if (!unattended && Array.isArray(payload.background_tasks) && !payload.backgroun
   try { asks = require('./status.js').asks(said); } catch {}
   const GOES_ON = /\b(?:I'm|I am|I'll|I will)\s+(?:now\s+)?(?:continu\w*|go(?:ing)? (?:on|ahead)|mov(?:e|ing) on|carry(?:ing)? on|keep(?:ing)? going|proceed\w*|start(?:ing)? (?:on |with )?(?:task|the next|step))\b|\bnext,? I(?:'ll| will|'m| am)\b|^\s*(?:Moving on|Continuing|Going on) (?:to|with)\b/im;
   const promise = GOES_ON.exec(said);
-  if (promise && asks === '') {
+  // "I'll continue with whichever of these you want", "… once you say": going on waits for the user
+  const waits = promise && /\b(whichever|when(?:ever)? you|once you|if you|after you|as soon as you)\b/i.test(said.slice(promise.index).split(/[.!?\n]/)[0]);
+  if (promise && !waits && asks === '') {
     process.stderr.write(`You said you go on ("${said.slice(promise.index, promise.index + 80).split('\n')[0].trim()}…"), but this reply ends your turn, and nothing you started is running to bring you back: the work waits until the user returns. Go on now, with the next step's tools. If you need the user, ask them instead.\n`);
     process.exit(2);
   }

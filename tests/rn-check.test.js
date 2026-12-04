@@ -466,6 +466,15 @@ test('rn-check: a scenario checked another way (a Jest test named after it, its 
   assert.ok(code >= 0 && code < warnings.findIndex(l => /scenario 4/.test(l)), `the code's findings first:\n${out}`);
 });
 
+test('rn-check: helper scripts beside the flows (.maestro/mock/) aren\'t the app\'s code', () => {
+  const dir = app();
+  write(dir, '.maestro/mock/server.js', 'console.log("mock API on 8080");\n');
+  write(dir, 'src/b.js', 'console.log(1);\n');
+  const out = spawnSync(process.execPath, ['scripts/amk/rn-check.js'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_BASE: '', AMK_MAESTRO: path.join(dir, 'no-such-maestro') } }).stdout;
+  assert.match(out, /src\/b\.js:1 {2}console\.log left in/);
+  assert.doesNotMatch(out, /\.maestro\/mock\/server\.js/);
+});
+
 test('rn-check: Maestro\'s back in a flow is a warning in an app with iOS (no back key there), not in an Android-only app', () => {
   const flow = 'appId: ${APP_ID}\n---\n- launchApp\n- tapOn:\n    id: "open-detail"\n- back\n- assertVisible:\n    id: "list"\n';
   const run = dir => spawnSync(process.execPath, ['scripts/amk/rn-check.js'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_BASE: '', AMK_MAESTRO: path.join(dir, 'no-such-maestro') } }).stdout;
@@ -494,6 +503,16 @@ test('verify.sh quick in a git worktree without node_modules: links the main che
   assert.strictEqual(fs.realpathSync(path.join(wt, 'node_modules')), fs.realpathSync(path.join(dir, 'node_modules')));
   const again = spawnSync('sh', ['scripts/amk/verify.sh', 'quick'], { cwd: wt, encoding: 'utf8', env: { ...process.env, AMK_BASE: 'main', TMPDIR: tmpDir('amk-rncheck-tmp-') } });
   assert.doesNotMatch(again.stdout, /had no node_modules/);
+});
+
+test('verify.sh quick: a failing lint doesn\'t stop typecheck and tests, which run too', { skip: process.platform === 'win32' && 'verify.sh needs sh' }, () => {
+  const dir = app({ scripts: { lint: 'node -e "process.exit(1)"', typecheck: 'node -e ""', test: 'node -e ""' }, dependencies: { react: '19.2.3', 'react-native': '0.87.1' } });
+  for (const f of fs.readdirSync(KIT)) write(dir, `scripts/amk/${f}`, fs.readFileSync(path.join(KIT, f), 'utf8'));
+  commit(dir, 'kit');
+  const r = spawnSync('sh', ['scripts/amk/verify.sh', 'quick'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_BASE: 'main', TMPDIR: tmpDir('amk-rncheck-tmp-') } });
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stdout, /^quick: FAILED/m);
+  for (const log of ['lint.log', 'typecheck.log', 'test.log']) assert.ok(fs.existsSync(path.join(dir, '.amk/evidence/no-spec', log)), log);
 });
 
 test('verify.sh quick: rn-check runs after lint, typecheck and tests, and its problems fail quick', { skip: process.platform === 'win32' && 'verify.sh needs sh' }, () => {

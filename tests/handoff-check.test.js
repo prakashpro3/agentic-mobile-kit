@@ -44,6 +44,23 @@ test('stop hook, in Claude Code: once a session, says when the kit\'s files kept
   assert.strictEqual(stop('s5').stdout, '', 'the kit\'s files in git: nothing to say');
 });
 
+test('stop hook in a git worktree that has none of the kit\'s files kept out of git: the main checkout\'s version counts, as its sessions use those', () => {
+  const dir = app();
+  write(dir, 'scripts/amk/stale-kit.js', fs.readFileSync(path.join(path.dirname(SCRIPT), 'stale-kit.js'), 'utf8'));
+  write(dir, 'AGENTS.md', '<!-- KIT:START agentic-mobile-kit 0.17.7 -->\n');
+  write(dir, '.gitignore', '.rulesync\n.amk/\n.claude/\n');
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'kit');
+  write(dir, '.amk/kit-version', '0.17.7\n');
+  git(dir, 'worktree', 'add', '-q', '-b', 'wt', '.claude/worktrees/wt');
+  const wt = path.join(dir, '.claude/worktrees/wt');
+  const stop = session => spawnSync('node', [path.join(wt, 'scripts/amk/handoff-check.js')], {
+    cwd: wt, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'Stop', session_id: session, transcript_path: '/Users/x/.claude/projects/p/s.jsonl', background_tasks: [] }) });
+  assert.strictEqual(stop('w1').stdout, '', 'the main checkout is at this version');
+  write(dir, '.amk/kit-version', '0.17.4\n');
+  assert.match(JSON.parse(stop('w2').stdout).systemMessage, /the main checkout's copies .* which sessions in this worktree use, aren't from kit 0\.17\.7 \(they're from 0\.17\.4\): run npx agentic-mobile-kit@latest sync in \S+/);
+});
+
 test('handoff check: a new spec folder that isn\'t in git yet counts its progress.md', () => {
   const dir = app();
   write(dir, 'specs/20261016-x/progress.md', IN_PROGRESS);
@@ -195,4 +212,6 @@ test('handoff check: a reply that says the agent goes on, asks nothing and leave
   assert.strictEqual(stop("Moving on to task 15 now.", { background_tasks: undefined }).status, 0, 'another tool: what runs is unknown');
   assert.strictEqual(stop('All 18 tasks are done and the pull request is open: https://github.com/o/r/pull/9').status, 0, 'a report, no promise');
   assert.strictEqual(stop('Moving on to task 15: the cart reducer first.').status, 2);
+  assert.strictEqual(stop("Both look right to me. I'll continue with whichever of these you want.").status, 0, 'going on waits for the user\'s pick');
+  assert.strictEqual(stop("I'll proceed once you confirm the copy.").status, 0);
 });

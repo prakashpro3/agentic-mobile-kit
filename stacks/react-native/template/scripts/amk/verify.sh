@@ -5,6 +5,7 @@
 # that checks fewer (phones only) lists them in .amk-screens, and the others are never checked.
 #
 # Usage: sh scripts/amk/verify.sh [quick|ios|android|all|build|plan|approve] [--spec <ids>] [--flow <file>] [--label <name>]
+#        sh scripts/amk/verify.sh install android|ios [device] [--no-build] [--flavor <name>] [--scheme <name>]
 #                                [--flavor <name>] [--scheme <name>] [--screens <list>] [--no-build] [--related] [--mock]
 #                                [--large-text] [--dark]
 #   quick           lint, typecheck, tests
@@ -32,6 +33,12 @@
 #                   font scale 2), set once the device is this run's and put back at the end; a real device's is set by
 #                   hand
 #   --dark          dark mode on the simulators and emulators, the same way
+#   install         the check build (a release build signed with the debug key, no crash report or source map uploads)
+#                   installed on one device, to try by hand: the one named (a serial adb lists, an emulator's name, a
+#                   simulator or iPhone's name or UDID), else the usual one; no flows. --no-build installs the last build
+#   --installed     run the flows on the app already installed (your debug build), with Metro running, without building
+#                   or installing: simulators, emulators and Android phones. Its ID: the project's, or with .debug
+#                   (AMK_APP_ID sets it). Its evidence goes in <label>-installed/
 #   --screens <l>   only these of the screens the app supports, comma-separated: phone, tablet, portrait,
 #                   landscape, or one such as tablet-landscape (portrait and landscape include the tablet's)
 #   --no-build      check the last build instead of building again (after `build`), when it has the same API (--mock)
@@ -87,6 +94,13 @@ done
 
 mode=${1:-all}
 [ $# -gt 0 ] && shift
+# install android|ios [device]: the check build, installed on one device, without flows (to try the app by hand)
+install_only=0 device_arg=""
+if [ "$mode" = install ]; then
+  case ${1:-} in ios | android) mode=$1; shift ;; *) echo "verify: install takes ios or android, then a device if you like: sh scripts/amk/verify.sh install android [device]"; exit 2 ;; esac
+  case ${1:-} in '' | -*) ;; *) device_arg=$1; shift ;; esac
+  install_only=1
+fi
 args=$* # for the commands plan prints
 spec=""
 flow=""
@@ -103,6 +117,7 @@ part=""
 flavor_arg="" scheme_arg="" scheme_default=${AMK_IOS_SCHEME:-}
 large=0
 dark=0
+installed=0
 while [ $# -gt 0 ]; do
   case $1 in
     --spec) spec=$2; shift 2 ;;
@@ -113,6 +128,7 @@ while [ $# -gt 0 ]; do
     --scheme) AMK_IOS_SCHEME=$2; export AMK_IOS_SCHEME; scheme_arg=$2; shift 2 ;;
     --large-text) large=1; shift ;;
     --dark) dark=1; shift ;;
+    --installed) installed=1; no_build=1; shift ;;
     --screens) only=$2; shift 2 ;;
     --no-build) no_build=1; shift ;;
     --mock) mock=1; shift ;;
@@ -148,6 +164,11 @@ if [ -n "$scheme_arg" ]; then
 fi
 [ "$large" = 0 ] || apart="${apart:+$apart-}large-text"
 [ "$dark" = 0 ] || apart="${apart:+$apart-}dark"
+# a debug build, with its dev overlays: screenshots apart from the release build's
+[ "$installed" = 0 ] || apart="${apart:+$apart-}installed"
+# install: one device, a phone
+[ "$install_only" = 0 ] || only=phone-portrait
+[ -z "$device_arg" ] || [ "$mode" != ios ] || AMK_IOS_DEVICE=$device_arg
 [ -z "$apart" ] || [ -n "$label" ] || label="${spec:-no-spec}-$apart"
 # --flow: a path in the project, or an absolute one (C:/… on Windows too); a Windows path's backslashes become slashes
 case $flow in *\\*) flow=$(printf '%s' "$flow" | tr '\\' /) ;; esac
@@ -215,15 +236,36 @@ same_api() {
 }
 built_api() { echo "$api" > "$root/.amk/last-build-$1"; }
 
+# in a git worktree, a device named for this run alone: the main checkout's .amk/devices keeps it for every run, in its
+# worktrees too (a worktree's own goes with it)
+case $mode in ios | android | all)
+  named=""
+  for v in AMK_IOS_DEVICE AMK_IOS_TABLET AMK_ANDROID_DEVICE AMK_ANDROID_AVD AMK_ANDROID_TABLET AMK_ANDROID_TABLET_AVD; do
+    eval "x=\${$v:-}"
+    case " ${from_file:-} " in *" $v "*) continue ;; esac
+    [ -z "$x" ] || named="$named $v=$x"
+  done
+  common=$(git rev-parse --git-common-dir 2> /dev/null || true)
+  if [ -n "$named" ] && [ -n "$common" ] && [ "$(cd "$common" && pwd -P)" != "$(cd "$(git rev-parse --git-dir)" && pwd -P)" ]; then
+    echo "verify: to use${named} in every run, here and in this repository's other worktrees, put it in $(cd "$common/.." && pwd -P)/.amk/devices (a line each)"
+  fi ;;
+esac
+# the flows of the flavor or scheme named, when they have a folder of their own (.maestro/manager/ for --flavor manager,
+# in any case): an app's other variant has screens of its own; else those in .maestro/
+flows_dir="$root/.maestro"
+for d in "$root"/.maestro/*/; do
+  v=${flavor_arg:-$scheme_arg}
+  [ -n "$v" ] && [ -d "$d" ] && [ "$(lower "$(basename "$d")")" = "$(lower "$v")" ] && flows_dir=${d%/}
+done
 flow_files() {
   {
     if [ -n "$flow" ]; then echo "$flow"
     elif [ -n "$spec" ] || [ "$changed" = 1 ]; then
       {
         [ "$changed" = 0 ] || node scripts/amk/specs.js changed-flows
-        for s in $(echo "$spec" | tr ',' ' '); do find "$root/.maestro" -maxdepth 1 -iname "$s*.yaml" ! -name '.amk-*' 2>/dev/null; done
+        for s in $(echo "$spec" | tr ',' ' '); do find "$flows_dir" -maxdepth 1 -iname "$s*.yaml" ! -name '.amk-*' 2>/dev/null; done
       } | sort -u
-    else find "$root/.maestro" -maxdepth 1 -name '*.yaml' ! -name '.amk-*' 2>/dev/null | sort
+    else find "$flows_dir" -maxdepth 1 -name '*.yaml' ! -name '.amk-*' 2>/dev/null | sort
     fi
   } | with_tags | awk -v k="$part_k" -v n="$part_n" '(NR - 1) % n == k - 1'
 }
@@ -323,14 +365,25 @@ step() { # quick, ios or android; its stage; for the flows: how many ran, of how
 }
 # its length is kept as a guide for the next of its kind when it passed
 finish() { node "$root/scripts/amk/progress.js" end "verify-$1-$me" --result "$([ "$status" = 0 ] && echo passed || echo failed)" > /dev/null 2>&1 || true; }
-# the device settings this run changed, as they were, put back at the end: --large-text's text size ("a:<serial>=<size>",
-# "i:<UDID>=<size>"), --dark's mode ("n:<serial>=yes|no|auto", "d:<UDID>=light|dark"), an emulator's screen timeout
-# ("t:<serial>=<ms>")
+# what this run changed, as it was, put back at the end: --large-text's text size ("a:<serial>=<size>", "i:<UDID>=<size>"),
+# --dark's mode ("n:<serial>=yes|no|auto", "d:<UDID>=light|dark"), an emulator's screen timeout ("t:<serial>=<ms>"), a
+# linked node_modules a build used a copy of ("m:node_modules=<link>"). Listed in .amk/put-back/<this run>, so the next
+# run puts back what a run that was stopped (killed) couldn't
 sizes_before=""
-text_back() {
-  for p in $sizes_before; do
+# devices that went away during this run (adb stopped listing them)
+gone=""
+# the flows whose setup note this run has shown
+noted=""
+keep_back() {
+  sizes_before="$sizes_before $1"
+  mkdir -p "$root/.amk/put-back" && echo "$1" >> "$root/.amk/put-back/$me"
+}
+text_back() { put_back "$sizes_before"; rm -f "$root/.amk/put-back/$me"; }
+put_back() {
+  for p in $1; do
     d=${p#?:} d=${d%%=*}
     case $p in
+      m:*) [ ! -d "$root/node_modules" ] || [ -L "$root/node_modules" ] || { rm -rf "$root/node_modules" && ln -s "${p#*=}" "$root/node_modules"; } ;;
       a:*) "$adb" -s "$d" shell settings put system font_scale "${p#*=}" > /dev/null 2>&1 || true ;;
       i:*) xcrun simctl ui "$d" content_size "${p#*=}" > /dev/null 2>&1 || true ;;
       n:*) "$adb" -s "$d" shell cmd uimode night "${p#*=}" > /dev/null 2>&1 || true ;;
@@ -343,10 +396,10 @@ large_text() { # emulator|simulator|real, device
   [ "$large" = 1 ] || return 0
   case $1 in
     emulator) was=$("$adb" -s "$2" shell settings get system font_scale 2> /dev/null | tr -d '\r')
-      sizes_before="$sizes_before a:$2=${was:-1.0}"
+      keep_back "a:$2=${was:-1.0}"
       "$adb" -s "$2" shell settings put system font_scale 2.0 > /dev/null 2>&1 || echo "verify: --large-text: couldn't set the text size on $2" ;;
     simulator) was=$(xcrun simctl ui "$2" content_size 2> /dev/null | tr -d '\r')
-      sizes_before="$sizes_before i:$2=${was:-large}"
+      keep_back "i:$2=${was:-large}"
       xcrun simctl ui "$2" content_size accessibility-extra-extra-extra-large > /dev/null 2>&1 || echo "verify: --large-text: couldn't set the text size on $2" ;;
     *) echo "verify: --large-text: set the largest text size on $2 by hand (a real device's settings are left alone)" ;;
   esac
@@ -356,11 +409,11 @@ dark_mode() { # emulator|simulator|real, device
   case $1 in
     emulator) was=$("$adb" -s "$2" shell cmd uimode night 2> /dev/null | tr -d '\r' | sed 's/.*: *//')
       case $was in yes | no | auto) ;; *) was=no ;; esac
-      sizes_before="$sizes_before n:$2=$was"
+      keep_back "n:$2=$was"
       "$adb" -s "$2" shell cmd uimode night yes > /dev/null 2>&1 || echo "verify: --dark: couldn't turn on dark mode on $2" ;;
     simulator) was=$(xcrun simctl ui "$2" appearance 2> /dev/null | tr -d '\r')
       case $was in light | dark) ;; *) was=light ;; esac
-      sizes_before="$sizes_before d:$2=$was"
+      keep_back "d:$2=$was"
       xcrun simctl ui "$2" appearance dark > /dev/null 2>&1 || echo "verify: --dark: couldn't turn on dark mode on $2" ;;
     *) echo "verify: --dark: turn on dark mode on $2 by hand (a real device's settings are left alone)" ;;
   esac
@@ -368,6 +421,74 @@ dark_mode() { # emulator|simulator|real, device
 strays() {
   case $mode in ios | android | all) ;; *) return 0 ;; esac
   find "$root/.maestro" -maxdepth 1 -name '*.png' -newer "$evidence/.run" -exec mv {} "$evidence/" \; 2> /dev/null || true
+}
+# where Android Studio puts the SDK by default, unless ANDROID_HOME or ANDROID_SDK_ROOT says
+sdk_dir() {
+  case $(uname -s) in
+    Darwin) default_sdk=$HOME/Library/Android/sdk ;;
+    MINGW* | MSYS* | CYGWIN*) default_sdk=${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk ;;
+    *) default_sdk=$HOME/Android/Sdk ;;
+  esac
+  echo "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$default_sdk}}"
+}
+# what a run that was stopped (killed) left changed: its device settings go back now; a node_modules it swapped for a
+# copy stays (it may have been installed into since), with the command that puts the link back
+for f in "$root"/.amk/put-back/*; do
+  [ -f "$f" ] || continue
+  ! kill -0 "${f##*/}" 2> /dev/null || continue
+  left=$(cat "$f")
+  adb=${adb:-$(sdk_dir)/platform-tools/adb}
+  put_back "$(echo "$left" | grep -v '^m:' || true)"
+  for p in $(echo "$left" | grep '^m:' || true); do
+    [ -L node_modules ] || echo "verify: a run that was stopped left node_modules a copy of ${p#*=}; to link it again: rm -rf node_modules, then ln -s ${p#*=} node_modules"
+  done
+  rm -f "$f"
+done
+# --installed: a debug build loads its JavaScript from Metro, on this machine: running, with the bundle built once before
+# the first flow (the first launch would wait for it, and time out)
+metro_ready() {
+  curl -s -m 3 http://localhost:8081/status 2> /dev/null | grep -q packager-status:running || {
+    echo "$1: --installed runs the flows on your debug build, which loads its JavaScript from Metro: start it first (npx react-native start, or npx expo start)"
+    return 1
+  }
+  curl -s -m 600 "http://localhost:8081/index.bundle?platform=$1&dev=true" > /dev/null 2>&1 || true
+}
+# --installed: the ID of the app already on device $2 ($1: android or ios): AMK_APP_ID, else the project's, or the
+# project's with .debug (a debug build's usual suffix); an Android device reaches Metro through adb reverse
+installed_id() {
+  base=${AMK_APP_ID:-}
+  if [ "$1" = android ]; then
+    [ -n "$base" ] || base=$(sed -n 's/.*applicationId *=\{0,1\} *"\([^"]*\)".*/\1/p' android/app/build.gradle* 2> /dev/null | head -n 1)
+    [ -n "$base" ] || { echo "$1: couldn't tell the app's ID from android/app/build.gradle: set AMK_APP_ID to it" >&2; return 1; }
+    for id in $base $base.debug; do
+      if "$adb" -s "$2" shell pm path "$id" 2> /dev/null | grep -q package:; then
+        "$adb" -s "$2" reverse tcp:8081 tcp:8081 > /dev/null 2>&1 || true
+        echo "$id"; return 0
+      fi
+    done
+  else
+    [ -n "$base" ] || base=$(sed -n 's/.*PRODUCT_BUNDLE_IDENTIFIER = "\{0,1\}\([^";$]*\)"\{0,1\};.*/\1/p' ios/*.xcodeproj/project.pbxproj 2> /dev/null | head -n 1)
+    [ -n "$base" ] || { echo "$1: couldn't tell the app's ID from the Xcode project: set AMK_APP_ID to it" >&2; return 1; }
+    for id in $base $base.debug; do
+      if xcrun simctl get_app_container "$2" "$id" > /dev/null 2>&1; then echo "$id"; return 0; fi
+    done
+  fi
+  echo "$1: the app (${base:-its ID unknown}) isn't installed on $2: install your debug build there first, or set AMK_APP_ID to its ID" >&2
+  return 1
+}
+# a git worktree's node_modules linked to the main checkout's (quick links it) breaks a release build: Metro doesn't
+# follow the link. For the build, a real folder whose files share the original's disk space (a clone on macOS, hard
+# links elsewhere), and the link again at the end, as ESLint needs it: with a copy inside the main checkout it loads
+# the app's plugins twice
+deps_copy() {
+  [ -L node_modules ] || return 0
+  link=$(readlink node_modules)
+  case $link in /*) from=$link ;; *) from=$root/$link ;; esac
+  echo "verify: node_modules links to $from, which a release build can't use: a copy sharing its disk space, for this run"
+  rm node_modules
+  case $(uname -s) in Darwin) cp -cR "$from" node_modules 2> /dev/null ;; *) cp -al "$from" node_modules 2> /dev/null ;; esac ||
+    { rm -rf node_modules; cp -R "$from" node_modules; } || { rm -rf node_modules; ln -s "$link" node_modules; return 1; }
+  keep_back "m:node_modules=$link"
 }
 trap 'text_back; strays; release; drop_temps; [ -z "$tree_flow" ] || rm -f "$tree_flow"; node "$root/scripts/amk/progress.js" end-pid "$me" > /dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM
@@ -460,6 +581,8 @@ run_flow() { # screen device app_id file name orientation
   # dozed off between flows shows a black screen: before each flow and each try, both closed and the screen awake
   if [ "${1%%-*}" = android ]; then
     "$adb" -s "$2" shell cmd statusbar collapse > /dev/null 2>&1 || true
+    # a flow that turned airplane mode on and failed before turning it off would leave the next one offline
+    [ "$airplane" != 1 ] || "$adb" -s "$2" shell cmd connectivity airplane-mode disable > /dev/null 2>&1 || true
     "$adb" -s "$2" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1 || true
     case $2 in emulator-*)
       "$adb" -s "$2" shell input keyevent KEYCODE_WAKEUP > /dev/null 2>&1 || true
@@ -567,6 +690,8 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
   : > "$out/.flows"
   : > "$out/.a11y"
   [ "${1%%-*}" != android ] || density=$(device_density "$2")
+  airplane=0
+  if grep -rqs setAirplaneMode "$root/.maestro" || { [ -n "$flow" ] && grep -qs setAirplaneMode "$flow"; }; then airplane=1; fi
   [ -n "${5:-}" ] || before=$status
   files=$(flow_files)
   if [ -z "$files" ]; then
@@ -584,9 +709,18 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
   view=${1#"${1%%-*}"}
   case $view in '') view=phone ;; -landscape) view="phone landscape" ;; *) view=$(echo "${view#-}" | tr - ' ') ;; esac
   for f in $files; do
+    # a device that went away runs none of its other flows
+    case " $gone " in *" $2 "*) echo "  $1: the rest not checked: $2 went away"; status=1; break ;; esac
     total=$((total + 1))
     name=$(basename "$f" .yaml)
     step "${1%%-*}" "$view" $((total - 1)) "$count" "$name"
+    # what the flow's header says to do first ("# Setup: run node scripts/seed-leads.js first"), once a run: a flow that
+    # needs seeded data fails on its first screen without it
+    case " $noted " in *" $name "*) ;; *)
+      noted="$noted $name"
+      awk '/^---/ { exit } /^[[:space:]]*#/ { sub(/^[[:space:]]*#[[:space:]]*/, ""); l = tolower($0)
+        if (l ~ /^(setup|before)[[:space:]]*:/ || l ~ /[[:space:]]first([.,;:)]|$)/) print }' "$f" 2> /dev/null | head -n 2 | sed "s|^|  $1: $name says: |" ;;
+    esac
     ok=0 why="" shot="" first="" bad=""
     # an earlier run's first try, when the flow was flaky then
     [ ! -d "$evidence/maestro-logs/$1-$name-first-try" ] || rm -r "$evidence/maestro-logs/$1-$name-first-try"
@@ -600,10 +734,22 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
     # (or missed it as it started, or Maestro's server on it died: an emulator under load, with other devices starting
     # or running on this machine, can drop it for a few minutes). Once it answers steadily, run it again, twice at most
-    elif [ "$ok" != 0 ] && [ "${1%%-*}" = android ] && lost_device "$out/$name.log"; then
+    elif [ "$ok" != 0 ] && [ "${1%%-*}" = android ] && { lost_device "$out/$name.log" || grep -qs 'Broken pipe' "$out/$name.log"; }; then
+      # another Maestro run on the device (one that took no lock, or took it by hand) knocks a flow out: it ends first
+      if maestro_on "$2"; then
+        echo "  $1: another Maestro run (not this check's) is using $2 and knocked flow $name out: waiting for it to end"
+        n=0
+        while maestro_on "$2" && [ "$n" -lt $(( ${AMK_DEVICE_WAIT:-30} * 6 )) ]; do n=$((n + 1)); sleep 10; done
+      fi
       again=0
-      while [ "$ok" != 0 ] && [ "$again" -lt 2 ] && lost_device "$out/$name.log"; do
+      while [ "$ok" != 0 ] && [ "$again" -lt 2 ] && { lost_device "$out/$name.log" || grep -qs 'Broken pipe' "$out/$name.log"; }; do
         again=$((again + 1))
+        # one adb no longer lists closed or crashed: no use waiting, nor running its other flows
+        if ! "$adb" devices 2> /dev/null | grep -q "^$2[[:space:]]"; then
+          echo "  $1: $2 is gone: adb doesn't list it any more (it closed or crashed). Start it again, then run this again"
+          gone="$gone $2"
+          break
+        fi
         echo "  $1: the device went offline during flow $name; running it once more when it answers steadily"
         steady "$2"
         ok=0
@@ -623,9 +769,10 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       echo "  $1: Maestro stopped before flow $name started; running it once more"
       ok=0
       run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
-    elif [ "$ok" != 0 ]; then
-      # one that failed at one of its steps runs once more, to tell a flaky flow from a failing one. The first try's logs
-      # and screen stay as the evidence of a flaky one
+    elif [ "$ok" != 0 ] && [ -z "$flow" ]; then
+      # one that failed at one of its steps runs once more, to tell a flaky flow from a failing one (not one flow run with
+      # --flow, as while fixing it: a second try there only doubles the wait). The first try's logs and screen stay as
+      # the evidence of a flaky one, or of a first failure somewhere else
       why=$(why_failed "$2" "$name" | tr '\t' ' ')
       shot=$(failure_shot "$2")
       first=$debug-first-try
@@ -636,7 +783,11 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       echo "  $1: flow $name failed; running it once more, to tell a flaky flow from a failing one"
       ok=0
       run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
-      if [ "$ok" != 0 ]; then rm -r "$first"; first="" why="" shot=""; fi
+      if [ "$ok" != 0 ]; then
+        if [ "$(why_failed "$2" "$name" | tr '\t' ' ')" = "$why" ]; then rm -r "$first"
+        else echo "    its first try failed elsewhere${why:+ ($why)}: that try's logs and screen are in ${first#"$root"/}/"; fi
+        first="" why="" shot=""
+      fi
     fi
     if [ "$ok" = 0 ]; then
       passed=$((passed + 1))
@@ -657,6 +808,7 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
     if [ "$ok" != 0 ]; then
       if [ -n "$bad" ]; then why="as it isn't a valid flow: $bad"; else why=$(why_failed "$2" "$name" | tr '\t' ' '); fi
       # a step the device dropped out of has no FAILED line: say so, or it reads as the flow's own failure
+      case " $gone " in *" $2 "*) why="when $2 went away (adb doesn't list it any more)" ;; esac
       [ -n "$why" ] || [ "${1%%-*}" != android ] || ! lost_device "$out/$name.log" ||
         why="when the device went offline, on each try (an emulator under load drops out: check again with fewer devices open)"
       shot=$(failure_shot "$2")
@@ -768,10 +920,16 @@ quick() {
       esac
     fi
   fi
-  # each one passes when the app's script passes, or when all its failures were already on the base branch
-  if step quick lint && node scripts/amk/baseline.js lint > "$evidence/lint.log" 2>&1 &&
-    step quick typecheck && node scripts/amk/baseline.js typecheck > "$evidence/typecheck.log" 2>&1 &&
-    step quick tests && node scripts/amk/baseline.js test $([ "$related" = 0 ] || echo --related) > "$evidence/test.log" 2>&1; then
+  # each one passes when the app's script passes, or when all its failures were already on the base branch. All three
+  # run, so one failing doesn't hide how the others stand
+  failed_checks=0
+  step quick lint
+  node scripts/amk/baseline.js lint > "$evidence/lint.log" 2>&1 || failed_checks=1
+  step quick typecheck
+  node scripts/amk/baseline.js typecheck > "$evidence/typecheck.log" 2>&1 || failed_checks=1
+  step quick tests
+  node scripts/amk/baseline.js test $([ "$related" = 0 ] || echo --related) > "$evidence/test.log" 2>&1 || failed_checks=1
+  if [ "$failed_checks" = 0 ]; then
     if [ "$related" = 0 ]; then echo "quick: lint, typecheck and tests passed"; else echo "quick: lint, typecheck and the tests related to this branch's changes passed"; fi
     # what didn't run (no such script, or an Expo app without ESLint yet), and failures the base branch already had
     cat "$evidence/lint.log" "$evidence/typecheck.log" "$evidence/test.log" |
@@ -812,6 +970,10 @@ ios() {
         echo "ios: pod install FAILED, see ${evidence#"$root"/}/pod-install.log"; status=1; return
       fi
     fi
+  fi
+  # --no-build: a build to check, before waiting for a device that's in use
+  if [ "$no_build" = 1 ] && [ "$installed" = 0 ] && [ -z "$(ls -d ios/DerivedData/Build/Products/*-iphone*/*.app 2> /dev/null | head -n 1)" ]; then
+    echo "ios: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return
   fi
   # the simulators first, so they boot while Xcode builds. A real iPhone or iPad only when named, as the flows clear
   # the app's data on it
@@ -855,6 +1017,7 @@ ios() {
   # one build of this project at a time; a check without its own build waits for one that's under way
   claim_wait "build-ios-$project" "" "the iOS build of this project" || { status=1; return; }
   if [ "$no_build" = 0 ]; then
+    deps_copy
     if [ "$sims" = 1 ] && ! CONFIGURATION=Release sh scripts/amk/ios-build.sh > "$evidence/ios-build.log" 2>&1; then
       echo "ios: release build FAILED, see ${evidence#"$root"/}/ios-build.log"; build_errors "$evidence/ios-build.log"; xcode_busy "$evidence/ios-build.log"; status=1; return
     fi
@@ -867,31 +1030,40 @@ ios() {
   fi
   unclaim "build-ios-$project"
   [ "$build_only" = 0 ] || { echo "ios: release build done"; return; }
-  # the newest app: the scheme just built (another scheme's app may still be there from an earlier build)
-  app=$(ls -dt ios/DerivedData/Build/Products/*-iphonesimulator/*.app 2> /dev/null | head -n 1)
-  device_app=$(ls -dt "$root"/ios/DerivedData/Build/Products/*-iphoneos/*.app 2> /dev/null | head -n 1)
-  a=$app
-  [ "$sims" = 1 ] || a=$device_app
-  if [ -z "$a" ] || { [ -n "$reals" ] && [ -z "$device_app" ]; }; then
-    echo "ios: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return
-  fi
-  app_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$a/Info.plist")
-  step ios installing
-  for d in $device $tablet; do
-    if is_real "$d"; then
-      launch_check "$d" || { status=1; return; }
-    else
-      xcrun simctl bootstatus "$d" -b > /dev/null
-      xcrun simctl install "$d" "$app"
+  if [ "$installed" = 1 ]; then
+    [ -z "$reals" ] || { echo "ios: --installed runs on simulators, not on a real iPhone or iPad (its flows there need the app's file)"; status=1; return; }
+    metro_ready ios || { status=1; return; }
+    app_id=$(installed_id ios "$device") || { status=1; return; }
+    tablet=""
+    large_text simulator "$device"; dark_mode simulator "$device"
+  else
+    # the newest app: the scheme just built (another scheme's app may still be there from an earlier build)
+    app=$(ls -dt ios/DerivedData/Build/Products/*-iphonesimulator/*.app 2> /dev/null | head -n 1)
+    device_app=$(ls -dt "$root"/ios/DerivedData/Build/Products/*-iphoneos/*.app 2> /dev/null | head -n 1)
+    a=$app
+    [ "$sims" = 1 ] || a=$device_app
+    if [ -z "$a" ] || { [ -n "$reals" ] && [ -z "$device_app" ]; }; then
+      echo "ios: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return
     fi
-    if is_real "$d"; then large_text real "$d"; dark_mode real "$d"; else large_text simulator "$d"; dark_mode simulator "$d"; fi
-  done
+    app_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$a/Info.plist")
+    step ios installing
+    for d in $device $tablet; do
+      if is_real "$d"; then
+        launch_check "$d" || { status=1; return; }
+      else
+        xcrun simctl bootstatus "$d" -b > /dev/null
+        xcrun simctl install "$d" "$app"
+      fi
+      if is_real "$d"; then large_text real "$d"; dark_mode real "$d"; else large_text simulator "$d"; dark_mode simulator "$d"; fi
+    done
+  fi
+  [ "$install_only" = 0 ] || { echo "ios: installed on $device: the check build (a release build)"; return; }
   check_screens ios "$device" "$tablet" "$app_id" $screens
   for d in $reals; do crash_reports "$d"; done
 }
 
-# the simulators for $1 (iPhone or iPad), best first: the one named in $2 (name or UDID); else the booted ones,
-# then the others, newest iOS first
+# the simulators for $1 (iPhone or iPad), best first: the one named in $2 (name or UDID); else a standard model (a
+# numbered iPhone, any iPad) before an unusual one Xcode also offers, the booted ones first, then newest iOS
 simulators() {
   xcrun simctl list devices available -j | KIND=$1 WANT=$2 node -e '
     const all = Object.entries(JSON.parse(require("fs").readFileSync(0, "utf8")).devices)
@@ -899,8 +1071,9 @@ simulators() {
       .filter(d => d.v.length);
     const want = process.env.WANT;
     // by device type: a simulator can have any name, such as a separate one kept for tests
+    const std = d => /SimDeviceType\.(iPhone-(\d+e?(-(Pro|Plus|Max|mini|Air))*|SE[\w-]*|Air[\w-]*)|iPad[\w-]*)$/.test(d.deviceTypeIdentifier || "");
     const kind = all.filter(d => (d.deviceTypeIdentifier || d.name).includes(process.env.KIND))
-      .sort((a, b) => (b.state === "Booted") - (a.state === "Booted") || b.v[0] - a.v[0] || b.v[1] - a.v[1]);
+      .sort((a, b) => std(b) - std(a) || (b.state === "Booted") - (a.state === "Booted") || b.v[0] - a.v[0] || b.v[1] - a.v[1]);
     const list = want ? all.filter(d => d.udid === want || d.name === want).slice(0, 1) : kind;
     console.log(list.map(d => d.udid).join("\n"));'
 }
@@ -1170,15 +1343,14 @@ android() {
   [ "$build_only" = 1 ] || command -v maestro > /dev/null || { echo "android: Maestro isn't installed (https://maestro.dev)"; status=1; return; }
   same_api android || { status=1; return; }
   step android "$([ "$no_build" = 1 ] && echo devices || echo build)"
-  case $(uname -s) in # where Android Studio puts the SDK by default
-    Darwin) default_sdk=$HOME/Library/Android/sdk ;;
-    MINGW* | MSYS* | CYGWIN*) default_sdk=${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk ;;
-    *) default_sdk=$HOME/Android/Sdk ;;
-  esac
-  sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$default_sdk}}
+  sdk=$(sdk_dir)
   # Gradle finds the SDK through it too: an AI tool started from the Dock or a menu doesn't load the shell's profile
   [ -n "${ANDROID_HOME:-}" ] || export ANDROID_HOME="$sdk"
   adb="$sdk/platform-tools/adb"
+  # install's device: one adb lists (a phone, a running emulator), else an emulator's name
+  if [ -n "$device_arg" ]; then
+    if "$adb" devices 2> /dev/null | grep -q "^$device_arg[[:space:]]"; then AMK_ANDROID_DEVICE=$device_arg; else AMK_ANDROID_AVD=$device_arg; fi
+  fi
   # Expo apps without native folders in git: generate android/ first
   if [ "$no_build" = 0 ] && ! sh scripts/amk/prebuild.sh android > "$evidence/prebuild-android.log" 2>&1; then
     echo "android: expo prebuild FAILED, see ${evidence#"$root"/}/prebuild-android.log"; status=1; return
@@ -1201,6 +1373,10 @@ android() {
     # no device to ask: emulators run this machine's CPU type
     case $(uname -m) in arm64 | aarch64) abi=arm64-v8a ;; *) abi=x86_64 ;; esac
   else
+    # --no-build: a build to check, before waiting for a device that's in use
+    if [ "$no_build" = 1 ] && [ "$installed" = 0 ] && [ -z "$(ls android/app/build/outputs/apk/${flavor:+$flavor/}release/*.apk 2> /dev/null)" ]; then
+      echo "android: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return
+    fi
     # the devices first: the build only needs the CPU type, and emulators boot while Gradle builds.
     # The flows clear the app's data, so a phone plugged in over USB is used only when AMK_ANDROID_DEVICE names it
     screens=$(screens_for android)
@@ -1265,6 +1441,7 @@ android() {
     if [ "$(cat "$root/.amk/last-build-android" 2> /dev/null || echo real)" != "$api" ]; then
       rm -rf android/app/build/generated/assets/createBundle* android/app/build/generated/res/createBundle*
     fi
+    deps_copy
     if ! (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Release" --no-daemon -q "$@") > "$evidence/android-build.log" 2>&1; then
       echo "android: release build FAILED, see ${evidence#"$root"/}/android-build.log"; build_errors "$evidence/android-build.log"; status=1; return
     fi
@@ -1272,26 +1449,35 @@ android() {
   fi
   unclaim "build-android-$project"
   [ "$build_only" = 0 ] || { echo "android: release build done"; return; }
-  # apps that split APKs by CPU type get one per type: take this device's, else the universal one
-  apks=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}release/*.apk 2> /dev/null || true)
-  [ -n "$apks" ] || { echo "android: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return; }
-  apk=$(echo "$apks" | grep -e "-$abi-" | head -n 1)
-  [ -n "$apk" ] || apk=$(echo "$apks" | grep universal | head -n 1)
-  [ -n "$apk" ] || apk=$(echo "$apks" | head -n 1)
-  # the app ID from the built APK, which includes flavor suffixes such as .dev
-  aapt2="$(ls -d "$sdk"/build-tools/*/ 2> /dev/null | sort -V | tail -n 1)aapt2"
-  app_id=$("$aapt2" dump badging "$apk" 2> /dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-  [ -n "$app_id" ] || app_id=$(sed -n 's/.*applicationId *=\{0,1\} *"\([^"]*\)".*/\1/p' android/app/build.gradle* | head -n 1)
-  step android installing
-  if [ -n "$device" ]; then
-    android_ready "$device" || { echo "android: $device didn't finish starting (see: adb devices)"; status=1; return; }
-    why=$(install_on "$device") || { echo "android: the app didn't install on $device: $why"; status=1; return; }
-  fi
-  if [ -n "$tablet" ]; then
-    if ! android_ready "$tablet"; then echo "android: $tablet didn't finish starting, so tablets aren't checked"; tablet=""
-    elif ! why=$(install_on "$tablet"); then
-      echo "android: the app didn't install on the tablet $tablet ($why), so tablets aren't checked"; tablet=""
+  if [ "$installed" = 1 ]; then
+    metro_ready android || { status=1; return; }
+    app_id=$(installed_id android "$device") || { status=1; return; }
+    tablet=""
+  else
+    # apps that split APKs by CPU type get one per type: take this device's, else the universal one
+    apks=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}release/*.apk 2> /dev/null || true)
+    [ -n "$apks" ] || { echo "android: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return; }
+    apk=$(echo "$apks" | grep -e "-$abi-" | head -n 1)
+    [ -n "$apk" ] || apk=$(echo "$apks" | grep universal | head -n 1)
+    [ -n "$apk" ] || apk=$(echo "$apks" | head -n 1)
+    # the app ID from the built APK, which includes flavor suffixes such as .dev
+    aapt2="$(ls -d "$sdk"/build-tools/*/ 2> /dev/null | sort -V | tail -n 1)aapt2"
+    app_id=$("$aapt2" dump badging "$apk" 2> /dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+    [ -n "$app_id" ] || app_id=$(sed -n 's/.*applicationId *=\{0,1\} *"\([^"]*\)".*/\1/p' android/app/build.gradle* | head -n 1)
+    step android installing
+    if [ -n "$device" ]; then
+      android_ready "$device" || { echo "android: $device didn't finish starting (see: adb devices)"; status=1; return; }
+      why=$(install_on "$device") || { echo "android: the app didn't install on $device: $why"; status=1; return; }
     fi
+    if [ -n "$tablet" ]; then
+      if ! android_ready "$tablet"; then echo "android: $tablet didn't finish starting, so tablets aren't checked"; tablet=""
+      elif ! why=$(install_on "$tablet"); then
+        echo "android: the app didn't install on the tablet $tablet ($why), so tablets aren't checked"; tablet=""
+      fi
+    fi
+  fi
+  if [ "$install_only" = 1 ]; then
+    echo "android: installed on $device: the check build (a release build signed with the debug key, with no crash report or source map uploads)"; return
   fi
   for d in $device $tablet; do
     # system "isn't responding" pop-ups (common on busy emulators) cover the app and fail flows; app crashes still fail
@@ -1305,7 +1491,7 @@ android() {
       # stayon holds only while the emulator reports being plugged in, which it doesn't always: a screen timeout of
       # 30 minutes, put back at the end
       was=$("$adb" -s "$d" shell settings get system screen_off_timeout 2> /dev/null | tr -d '\r')
-      case $was in '' | *[!0-9]*) ;; *) sizes_before="$sizes_before t:$d=$was" ;; esac
+      case $was in '' | *[!0-9]*) ;; *) keep_back "t:$d=$was" ;; esac
       "$adb" -s "$d" shell settings put system screen_off_timeout 1800000 > /dev/null 2>&1 || true
       large_text emulator "$d"; dark_mode emulator "$d" ;;
     *) large_text real "$d"; dark_mode real "$d" ;;
@@ -1318,6 +1504,8 @@ android() {
 # both release builds at the same time, each in its own log; the --no-build checks on each device come after
 build() {
   build_only=1
+  # once, before both builds start
+  deps_copy
   ios_pid=""
   if [ "$(uname -s)" = Darwin ]; then
     (trap release EXIT; ios; finish ios; exit $status) > "$evidence/build-ios.out" 2>&1 &
@@ -1463,7 +1651,7 @@ case $mode in
   build) build ;;
   plan) plan; exit 0 ;;
   approve) node scripts/amk/shots.js approve "$evidence"; exit $? ;;
-  *) echo "verify: unknown mode $mode (quick, ios, android, all, build, plan or approve)"; exit 2 ;;
+  *) echo "verify: unknown mode $mode (quick, ios, android, all, build, plan, approve or install)"; exit 2 ;;
 esac
 
 # the run's report, from every screen checked so far: other devices, parts and rounds add theirs. First, the screenshots

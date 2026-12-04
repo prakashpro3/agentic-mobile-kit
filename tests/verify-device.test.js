@@ -41,6 +41,8 @@ case "$1" in
         "emu kill ") awk -v s="$s" '$1 != s' "$FAKE_STATE" > "$FAKE_STATE.left" && mv "$FAKE_STATE.left" "$FAKE_STATE" ;;
         "shell getprop sys.boot_completed") echo 1 ;;
         "shell getprop ro.product.cpu.abi") echo arm64-v8a ;;
+        # FAKE_INSTALLED_ID: the app installed there (--installed)
+        "shell pm path") [ "$4" != "\${FAKE_INSTALLED_ID:-}" ] || echo "package:/data/app/$4/base.apk" ;;
       esac ;;
 esac
 `, 0o755);
@@ -341,6 +343,25 @@ test('verify.sh build and --no-build: build once, then check each device without
   assert.match(nothing.out, /android: there's no build to check yet: run sh scripts\/amk\/verify\.sh build first/);
 });
 
+test('verify.sh android: a linked node_modules (a git worktree\'s) is a real folder for the release build and a link again after; a killed run\'s text size is put back first', { skip }, () => {
+  const shot = 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: shot, prepare: app => {
+    fs.mkdirSync(path.join(app, '../main-deps/react-native'), { recursive: true });
+    fs.writeFileSync(path.join(app, '../main-deps/react-native/package.json'), '{}');
+    fs.symlinkSync(path.join(app, '../main-deps'), path.join(app, 'node_modules'));
+    fs.appendFileSync(path.join(app, 'android/gradlew'), 'if [ -L ../node_modules ]; then echo "deps: link" >> "$FAKE_STATE.calls"; elif [ -f ../node_modules/react-native/package.json ]; then echo "deps: copy" >> "$FAKE_STATE.calls"; fi\n');
+    fs.mkdirSync(path.join(app, '.amk/put-back'), { recursive: true });
+    fs.writeFileSync(path.join(app, '.amk/put-back/999999'), 'a:emulator-5556=1.3\n');
+  } });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.calls, /deps: copy/);
+  assert.doesNotMatch(r.calls, /deps: link/);
+  assert.ok(fs.lstatSync(path.join(r.app, 'node_modules')).isSymbolicLink(), 'the link again');
+  assert.deepStrictEqual(fs.readdirSync(path.join(r.app, '.amk/put-back')), [], 'nothing left to put back');
+  assert.match(r.calls.split('\n')[0] + r.calls, /-s emulator-5556 shell settings put system font_scale 1\.3/);
+  assert.ok(r.calls.indexOf('font_scale 1.3') < r.calls.indexOf('gradlew'), 'before the build');
+});
+
 test('verify.sh android: before each flow the shade is closed and an emulator woken; its screen stays on 30 minutes; each build bundles afresh; --dark turns dark mode on, then back, with its evidence apart', { skip }, () => {
   const shot = 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
   const left = 'android/app/build/generated/assets/react/xRelease/CodePushHash';
@@ -585,6 +606,94 @@ test('verify.sh: where the check stands, for the status line: build, install, th
   assert.deepStrictEqual(fs.readdirSync(path.join(failed.app, '.amk/progress')), []);
 });
 
+test('verify.sh shows a flow\'s setup note (a header line "Setup: …", or one ending in "first") before it runs it, once a run', { skip }, () => {
+  const files = { '.maestro/x1-leads.yaml': '# The leads list, a rep\'s.\n# Setup: run node scripts/seed-leads.js (the rep\'s 12 leads)\nappId: ${APP_ID}\n---\n- launchApp\n# scroll to it first\n',
+    '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, rotates: true, files, maestro: 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"',
+    args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone'] });
+  // (both screens run the flows; the stand-in's screenshots are upright, which fails the landscape one, as it should)
+  assert.match(r.out, /phone-portrait phone-landscape/, 'two screens');
+  assert.strictEqual((r.out.match(/x1-leads says: Setup: run node scripts\/seed-leads\.js \(the rep's 12 leads\)/g) || []).length, 1, r.out);
+  assert.doesNotMatch(r.out, /x1-home says|scroll to it first/);
+});
+
+test('verify.sh install android [device]: the check build installed on one device, no flows; --installed runs the flows on the debug build there, with Metro', { skip }, () => {
+  const log = 'echo "$*" >> "$FAKE_STATE.maestro"; touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
+  const inst = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: log, args: ['install', 'android', '--flavor', 'x'] });
+  assert.strictEqual(inst.status, 0, inst.out);
+  assert.match(inst.out, /^android: installed on emulator-5556: the check build \(a release build signed with the debug key/m);
+  assert.match(inst.calls, /gradlew assembleXRelease/);
+  assert.match(inst.calls, /-s emulator-5556 install -r/);
+  assert.strictEqual(inst.maestro, '', 'no flows');
+  const phone = verifyAndroid({ connected: ['ZD22 -', 'emulator-5556 P35'], build: true, maestro: log, args: ['install', 'android', 'ZD22', '--flavor', 'x', '--no-build'] });
+  assert.match(phone.out, /^android: installed on ZD22/m, phone.out);
+  // --installed: no build, no install; the debug build's ID, Metro reached through adb reverse
+  const metro = app => fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\necho "packager-status:running"\n', { mode: 0o755 });
+  const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
+  const debug = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: log, files, prepare: metro, env: { FAKE_INSTALLED_ID: 'com.example.app.debug' },
+    args: ['android', '--installed', '--spec', 'x1', '--screens', 'phone-portrait'] });
+  assert.strictEqual(debug.status, 0, debug.out);
+  assert.match(debug.maestro, /APP_ID=com\.example\.app\.debug/);
+  assert.match(debug.calls, /-s emulator-5556 reverse tcp:8081 tcp:8081/);
+  assert.doesNotMatch(debug.calls, /gradlew|install -r/);
+  assert.ok(fs.existsSync(path.join(debug.app, '.amk/evidence/x1-installed/android')), 'evidence apart');
+  const noMetro = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: log, files, env: { FAKE_INSTALLED_ID: 'com.example.app' },
+    prepare: app => fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\nexit 7\n', { mode: 0o755 }), args: ['android', '--installed', '--spec', 'x1'] });
+  assert.notStrictEqual(noMetro.status, 0);
+  assert.match(noMetro.out, /android: --installed runs the flows on your debug build, which loads its JavaScript from Metro: start it first/);
+});
+
+test('verify.sh --flavor X runs the flows in .maestro/X/ (any case) when the flavor keeps its own there, not the default app\'s', { skip }, () => {
+  const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n', '.maestro/X/x1-variant.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, files, maestro: 'echo "$*" >> "$FAKE_STATE.maestro"; touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"',
+    args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.maestro, /x1-variant\.yaml/);
+  assert.doesNotMatch(r.maestro, /x1-home\.yaml/);
+});
+
+test('verify.sh android: --no-build without a build says so before taking a device; another Maestro run that knocks a flow out is waited for; a device adb stops listing ends its run', { skip }, () => {
+  const noBuild = verifyAndroid({ connected: ['emulator-5556 P35'], args: ['android', '--flavor', 'x', '--label', 'run', '--no-build'] });
+  assert.notStrictEqual(noBuild.status, 0);
+  assert.match(noBuild.out, /^android: there's no build to check yet: run sh scripts\/amk\/verify\.sh build first$/m);
+  assert.doesNotMatch(noBuild.out, /checking on|waiting for/);
+  const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n', '.maestro/x1-more.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
+  const args = ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'];
+  const shot = 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
+  // another run: seen once by ps, while the first try fails as the device drops out
+  const other = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, files, args,
+    maestro: `if [ ! -f "$FAKE_STATE.tried" ]; then touch "$FAKE_STATE.tried" "$FAKE_STATE.other"; echo "emulator-5556 was requested, but it is not connected"; exit 1; fi; ${shot}`,
+    prepare: app => fs.writeFileSync(path.join(app, '../bin/ps'), '#!/bin/sh\nif [ -f "$FAKE_STATE.other" ]; then rm "$FAKE_STATE.other"; echo "java -jar maestro.jar --device emulator-5556 test x.yaml"; fi\n', { mode: 0o755 }) });
+  assert.strictEqual(other.status, 0, other.out);
+  assert.match(other.out, /another Maestro run \(not this check's\) is using emulator-5556 and knocked flow x1-home out: waiting for it to end/);
+  // gone: the emulator closes during the first flow
+  const gone = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, files, args,
+    maestro: `awk '$1 != "emulator-5556"' "$FAKE_STATE" > "$FAKE_STATE.left" && mv "$FAKE_STATE.left" "$FAKE_STATE"; echo "cmd: Failure calling service package: Broken pipe (32)"; exit 1` });
+  assert.notStrictEqual(gone.status, 0);
+  assert.match(gone.out, /emulator-5556 is gone: adb doesn't list it any more \(it closed or crashed\)\. Start it again, then run this again/);
+  assert.match(gone.out, /failed when emulator-5556 went away/);
+  assert.match(gone.out, /the rest not checked: emulator-5556 went away/);
+  assert.doesNotMatch(gone.out, /running it once more/);
+});
+
+test('verify.sh: one flow run with --flow isn\'t run a second time when it fails; a second try failing at another step keeps the first try\'s logs; airplane mode off first', { skip }, () => {
+  const failsTwice = String.raw`for last; do :; done
+debug=$(echo "$@" | sed 's/.*--debug-output \([^ ]*\).*/\1/'); out=$(echo "$@" | sed 's/.*--test-output-dir \([^ ]*\).*/\1/')
+mkdir -p "$debug/$(basename "$last" .yaml)/screenshots"
+if [ ! -f "$out/../tried" ]; then touch "$out/../tried"; echo "  Tap on id: save... FAILED"; echo ""; echo "Element not found: id: save"; exit 1; fi
+echo "  Assert that id: done is visible... FAILED"; echo ""; echo "Assertion is false: id: done is visible"; exit 1`;
+  const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n- setAirplaneMode: disabled\n' };
+  const args = ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'];
+  const alone = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: failsTwice, files, args: [...args, '--flow', '.maestro/x1-home.yaml'] });
+  assert.notStrictEqual(alone.status, 0);
+  assert.doesNotMatch(alone.out, /once more/);
+  assert.match(alone.out, /flow x1-home failed, see/);
+  assert.match(alone.calls, /-s emulator-5556 shell cmd connectivity airplane-mode disable/, 'its flows use airplane mode');
+  const twice = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: failsTwice, files, args });
+  assert.match(twice.out, /running it once more[\s\S]*\n {4}its first try failed elsewhere \(at "Tap on id: save": Element not found: id: save\): that try's logs and screen are in \.amk\/evidence\/run\/maestro-logs\/android-x1-home-first-try\//);
+  assert.ok(fs.existsSync(path.join(twice.app, '.amk/evidence/run/maestro-logs/android-x1-home-first-try/flow.log')));
+});
+
 test('verify.sh: a flow that fails, then passes when run once more, is flaky: reported with its first try, not a failure', { skip }, () => {
   // fails the first time at a step, with a screenshot of that screen; passes the second. Each run saves a view tree with
   // a small icon without a label, as in the accessibility test
@@ -692,11 +801,11 @@ test('verify.sh --tags: only the flows with one of the tags in their header, inl
 // FAKE_UNTRUSTED: the iPhone doesn't open the app; FAKE_REFUSED_ONCE: not the first time; FAKE_FLOW_REFUSED_ONCE: not in
 // the first flow; FAKE_CLOSES: the app closes at once; FAKE_CRASH: it crashes in a flow
 const skipIos = process.platform !== 'darwin' && 'needs a Mac (PlistBuddy)';
-function verifyIos({ env = {}, team = 'ABCDE12345', args = ['ios', '--label', 'run'], crashes = '', files = {}, pods = true }) {
+function verifyIos({ env = {}, team = 'ABCDE12345', args = ['ios', '--label', 'run'], crashes = '', files = {}, pods = true, sims: simList = null }) {
   const dir = tmpDir('amk-verify-ios-');
   fs.cpSync(path.join(TEMPLATE, 'scripts/amk'), path.join(dir, 'app/scripts/amk'), { recursive: true });
   write(dir, 'state.crashes', crashes);
-  const sims = { devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [{ udid: 'SIM-1', name: 'iPhone 17', state: 'Shutdown', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-17' }] } };
+  const sims = simList || { devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [{ udid: 'SIM-1', name: 'iPhone 17', state: 'Shutdown', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-17' }] } };
   const reals = { result: { devices: [{ identifier: 'CORE-1', deviceProperties: { name: "Tester's iPhone" }, hardwareProperties: { reality: 'physical', udid: '00008020-AAAA' } }] } };
   write(dir, 'bin/xcrun', String.raw`#!/bin/sh
 echo "xcrun $*" >> "$FAKE_STATE.calls"
@@ -881,6 +990,37 @@ test('verify.sh ios: --large-text sets the simulator\'s largest text size, puts 
   const r = verifyIos({ args: ['ios', '--large-text'] });
   assert.match(r.calls, /xcrun simctl ui (\S+) content_size accessibility-extra-extra-extra-large[\s\S]*xcrun simctl ui \1 content_size large/, r.out);
   assert.ok(fs.existsSync(path.join(r.app, '.amk/evidence/no-spec-large-text')), 'its own evidence folder');
+});
+
+test('verify.sh in a git worktree: a device named for one run says to keep it in the main checkout\'s .amk/devices', { skip }, () => {
+  const dir = tmpDir('amk-verify-wt-');
+  fs.cpSync(path.join(TEMPLATE, 'scripts/amk'), path.join(dir, 'scripts/amk'), { recursive: true });
+  write(dir, 'package.json', '{"name":"app"}\n');
+  write(dir, '.gitignore', '.amk/\n.claude/\n');
+  const g = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+  g('init', '-q'); g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'app');
+  g('worktree', 'add', '-q', '-b', 'wt', '.claude/worktrees/wt');
+  const run = (cwd, env) => spawnSync('sh', ['scripts/amk/verify.sh', 'android', '--no-build'], { cwd, encoding: 'utf8', env: { ...process.env, AMK_ANDROID_DEVICE: '', AMK_IOS_DEVICE: '', ...env } });
+  const inWt = run(path.join(dir, '.claude/worktrees/wt'), { AMK_ANDROID_AVD: 'Kit_Emu' });
+  assert.match(inWt.stdout, new RegExp(`^verify: to use AMK_ANDROID_AVD=Kit_Emu in every run, here and in this repository's other worktrees, put it in ${fs.realpathSync(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.amk/devices \\(a line each\\)$`, 'm'), inWt.stdout + inWt.stderr);
+  assert.doesNotMatch(run(dir, { AMK_ANDROID_AVD: 'Kit_Emu' }).stdout, /to use AMK_ANDROID_AVD/, 'the main checkout: AGENTS.md says where');
+});
+
+test('verify.sh install ios: the check build installed on the simulator, without flows', { skip: skipIos }, () => {
+  const r = verifyIos({ args: ['install', 'ios'] });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.out, /^ios: installed on SIM-1: the check build/m);
+  assert.match(r.calls, /xcrun simctl install SIM-1/);
+  assert.doesNotMatch(r.out, /flows? .*passed|smoke/);
+});
+
+test('verify.sh ios: of the simulators Xcode has, a standard iPhone model comes before an unusual one, booted or newer', { skip: skipIos }, () => {
+  const sims = { devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [
+    { udid: 'SIM-DUO', name: 'iPhone Duo', state: 'Booted', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' },
+    { udid: 'SIM-PRO', name: 'iPhone 18 Pro Max', state: 'Shutdown', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max' }] } };
+  const r = verifyIos({ sims, args: ['ios', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.match(r.calls, /simctl (boot|install) SIM-PRO/, r.out);
+  assert.doesNotMatch(r.calls, /simctl (boot|install) SIM-DUO/);
 });
 
 test('verify.sh ios: --dark turns on the simulator\'s dark mode, puts it back at the end, and keeps its evidence apart', { skip: skipIos }, () => {

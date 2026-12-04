@@ -70,6 +70,21 @@ t 0 '{"transcript_path":"/u/.claude/projects/p/s.jsonl","tool_input":{"command":
 r=$(printf '%s' "$cc" | AMK_AUTOPILOT=1 node scripts/amk/guard.js 2>/dev/null); code=$?
 [ "$code" = 2 ] && [ -z "$r" ] && echo "ok   unattended build: reset --hard blocked" || { echo "FAIL unattended: $code $r"; fails=$((fails + 1)); }
 t 2 '{"transcript_path":"/u/.claude/projects/p/s.jsonl","tool_input":{"command":"git reset --hard && rm -rf build"}}' "Claude Code: an ask with a block is blocked"
+# a stash: Claude Code asks (often the agent's own, for a moment); another tool, or an unattended build, blocks it
+t 0 '{"transcript_path":"/u/.claude/projects/p/s.jsonl","tool_input":{"command":"git stash drop stash@{0}"}}' "Claude Code: stash drop asks (exit 0)"
+t 2 '{"tool_input":{"command":"git stash drop"}}' "another tool: stash drop blocked"
+t 2 '{"transcript_path":"/u/.claude/projects/p/s.jsonl","tool_input":{"command":"git stash drop && git checkout ."}}' "Claude Code: a stash drop with a discard is blocked"
+# naming a secret file without reading it: a search's pattern, whether git ignores it, a pull request's text
+for c in 'grep -rn \\"[.]jks\\" android/app/build.gradle' 'rg -e release.keystore android' 'git grep -n \\".env.local\\" -- src' \
+  'git check-ignore -v .maestro/.env.local' 'git ls-files android/app/release.keystore' \
+  'gh pr create --title \"Signing\" --body \"keys stay in .jks files outside git\"'; do
+  t 0 "{\"tool_input\":{\"command\":\"$c\"}}" "allowed: $c"
+done
+# but a search that reads one, and a body taken from one, are still blocked
+for c in 'grep -n password .env' 'rg KEY .env.production' 'grep -e x android/app/release.keystore' 'gh pr create --body-file .env' \
+  'grep -f .env src/a.js' 'grep -rf .env src' 'rg --file=.env src'; do
+  t 2 "{\"tool_input\":{\"command\":\"$c\"}}" "blocked: $c"
+done
 r=$(printf '%s' '{"tool_input":{"command":"git commit -m \"$(rm -rf x)\""}}' | node scripts/amk/guard.js 2>&1)
 case $r in *'git commit -F <file>'*) echo "ok   says how to commit a message that runs a command" ;; *) echo "FAIL commit message hint: $r"; fails=$((fails + 1)) ;; esac
 # the project's own secret files, from .amk-secrets (in a copy of a project, as the guard reads it from the project

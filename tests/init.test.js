@@ -377,6 +377,16 @@ test('sync: the kit\'s files git ignores here are as old as this checkout\'s las
   git(dir, 'worktree', 'remove', '--force', wt);
 });
 
+test('run-hook.sh: husky 4 passes what git gives the hook in HUSKY_GIT_STDIN; the hook gets it as its input, and its exit status comes back', { skip: process.platform === 'win32' && 'needs sh' }, () => {
+  const dir = tmpDir('amk-runhook-');
+  fs.mkdirSync(path.join(dir, '.githooks'));
+  fs.copyFileSync(path.join(TEMPLATE, 'scripts/amk/run-hook.sh'), path.join(dir, 'run-hook.sh'));
+  fs.writeFileSync(path.join(dir, '.githooks/pre-push'), 'cat; exit 3\n');
+  const r = require('child_process').spawnSync('sh', ['run-hook.sh', '.githooks/pre-push', 'origin'], { cwd: dir, encoding: 'utf8', env: { ...process.env, HUSKY_GIT_STDIN: 'refs/heads/x 1111 refs/heads/x 0000' } });
+  assert.strictEqual(r.stdout, 'refs/heads/x 1111 refs/heads/x 0000\n');
+  assert.strictEqual(r.status, 3);
+});
+
 test('sync needs the kit installed, and the installed version for kits before 0.4.0', () => {
   assert.throws(() => sync(fakeApp(), { skipGenerate: true }), /Run init instead/);
   const before040 = '<!-- KIT:START agentic-mobile-kit (edit outside these markers; the kit updates what\'s inside) -->\nold\n<!-- KIT:END agentic-mobile-kit -->\n';

@@ -38,7 +38,7 @@ const baseRef = found.status === 0 ? found.stdout.trim() : '';
 const sha = (baseRef && git('merge-base', 'HEAD', baseRef) || git('rev-parse', '--verify', '--quiet', 'HEAD') || '').trim();
 const since = baseRef || 'the last commit';
 const source = f => /\.(js|jsx|ts|tsx|mjs|cjs)$/.test(f) && !f.endsWith('.d.ts')
-  && !/(^|\/)(node_modules|scripts\/amk|__tests__|__mocks__|e2e)\//.test(f)
+  && !/(^|\/)(node_modules|scripts\/amk|__tests__|__mocks__|e2e|\.maestro)\//.test(f)
   && !/\.(test|spec)\.\w+$|(^|\/)(jest[.-]setup|setup-?tests)[^/]*$/i.test(f);
 // Maestro flows: the ones verify.sh runs (.maestro/*.yaml) and the subflows they run (in folders below)
 // (not the copies with view-tree steps verify.sh runs for a moment on Android: .amk-<screen>-<flow>.yaml)

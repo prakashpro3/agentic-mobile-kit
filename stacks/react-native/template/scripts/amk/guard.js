@@ -80,21 +80,34 @@ const NESTED = /\$\(|`|<\(|>\(/;
 const EXISTS = /^(ls|test|\[|\[\[|stat)$/;
 // what writes a heredoc's text as it is: its body is data, not code
 const DATA = /^(cat|tee)$/;
-// a part's text where the rules apply: without a search's patterns (or, for secret files, a look whether one is there),
-// a commit's message or a data heredoc
+// a search: its pattern (what -e gives, else its first word that isn't an option), which only names what it looks for
+const SEARCH = /^(grep|egrep|fgrep|rg|ag|ack)$/;
+const withoutPattern = t => {
+  const words = t.match(/"(?:[^"\\]|\\.)*"|'[^']*'|\S+/g) || [];
+  const at = words[0] && /(^|\/)git$/.test(words[0]) ? 2 : 1;
+  // patterns read from a file (-f, --file): that file is read, and no word is a pattern
+  if (words.some((w, i) => i >= at && (/^-[a-zA-Z]*f/.test(w) || /^--file(=|$)/.test(w)))) return t;
+  const e = words.findIndex((w, i) => i >= at && /^(-e|--regexp)$/.test(w));
+  const drop = e >= 0 ? e + 1 : words.findIndex((w, i) => i >= at && !w.startsWith('-'));
+  return words.filter((w, i) => i !== drop && !(e >= 0 && /^--regexp=/.test(w))).join(' ');
+};
+// a part's text where the rules apply: without a search's patterns (or, for secret files, a look whether one is there,
+// and the pattern a search looks for), a commit's message, a pull request's or issue's title and body, or a data heredoc
 function checked(c, p, reading = false) {
   const plain = !RUNS.test(c) && !NESTED.test(p.text);
   if (plain && !reading && (TEXT.test(p.first) || (p.first === 'git' && p.second === 'grep'))) return '';
-  if (plain && reading && EXISTS.test(p.first)) return '';
+  if (plain && reading && (EXISTS.test(p.first) || (p.first === 'git' && /^(check-ignore|ls-files)$/.test(p.second)))) return '';
   const runs = !plain;
   let t = p.text;
   if (!runs && p.first === 'git' && p.second === 'commit') t = t.replace(/(\s(?:-m|--message)(?:=|\s+))("(?:[^"\\$`]|\\.)*"|'[^']*')/g, '$1MSG');
+  if (!runs && p.first === 'gh') t = t.replace(/(\s(?:-t|--title|-b|--body)(?:=|\s+))("(?:[^"\\$`]|\\.)*"|'[^']*')/g, '$1TEXT');
+  if (!runs && reading && (SEARCH.test(p.first) || (p.first === 'git' && p.second === 'grep'))) t = withoutPattern(t);
   return DATA.test(p.first) ? t : [t, ...p.fed].join('\n');
 }
 
 // git commands that throw away work for good: every uncommitted change (a checkout or restore of the whole tree, a forced
 // checkout or switch), saved stashes, a branch with commits merged nowhere. Undoing one file's edit stays allowed
-const discards = c => parts(c).map(p => checked(c, p)).some(s => {
+const discards = (c, notStash = false) => parts(c).map(p => checked(c, p)).some(s => {
   const m = /\bgit\s+(checkout|restore|switch|stash|branch)\b(.*)/.exec(s);
   if (!m) return false;
   const args = m[2].trim().split(/\s+/).filter(Boolean);
@@ -105,7 +118,7 @@ const discards = c => parts(c).map(p => checked(c, p)).some(s => {
   // --staged alone only unstages: the changes stay
   if (m[1] === 'restore') return everything && (!has('S', '--staged') || has('W', '--worktree'));
   if (m[1] === 'switch') return has('f', '--force') || args.includes('--discard-changes');
-  if (m[1] === 'stash') return args[0] === 'drop' || args[0] === 'clear';
+  if (m[1] === 'stash') return !notStash && (args[0] === 'drop' || args[0] === 'clear');
   return short.includes('D') || (has('d', '--delete') && has('f', '--force'));
 });
 // example files (.env.example, .env.local.example, .env.sample, .env.template) aren't secrets
@@ -127,10 +140,12 @@ for (const c of commands) {
       else block(`destructive command: ${c}${inMessage}`);
     }
   }
-  if (discards(c)) {
+  if (discards(c, true)) {
     block(`this throws away work that can't be brought back (uncommitted changes, stashes or unmerged commits): ${c}\n`
       + `Ask the user first, or keep the work: git stash, or a commit. To undo your own edit to a file: git checkout -- <that file>.${inMessage}`);
   }
+  // a stash: Claude Code asks the developer, who knows whether it's still wanted (often the agent's own, for a moment)
+  if (discards(c)) asks.push(`${c.trim()}\nIt deletes a stash for good: what's in it can't be brought back. The project's rules (AGENTS.md) say to ask first: approve it only if you meant to.`);
   if (parts(c).some(p => secret(checked(c, p, true)))) block(`shell access to a secret file: ${c}`);
 }
 for (const p of paths) {

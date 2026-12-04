@@ -48,6 +48,13 @@ test('checks: waits while they run, passes when they pass, and says so without a
   assert.match(g.lines.join('\n'), /✓ the checks passed on https:\/\/github\.com\/o\/r\/pull\/12: checks, android/);
   assert.strictEqual(g.calls.filter(c => c.startsWith('pr checks 12')).length, 3, 'asked again until none was pending');
   assert.ok(g.lines.includes('note: https://github.com/o/r/pull/12: waiting for checks, ios'), 'where the wait stands, for the stall watchdog');
+  // no CI set up: no wait for checks that never come
+  const bare = tmpDir('amk-pr-ci-');
+  assert.strictEqual(pr.ciSetUp(bare), false);
+  fs.mkdirSync(path.join(bare, '.github/workflows'), { recursive: true });
+  assert.strictEqual(pr.ciSetUp(bare), false, 'an empty workflows folder');
+  fs.writeFileSync(path.join(bare, 'codemagic.yaml'), 'workflows: {}\n');
+  assert.strictEqual(pr.ciSetUp(bare), true);
   const none = fakeGh({ 'pr view': PR, 'pr checks': [] });
   assert.strictEqual(await pr.checks('feature/a', {}, none.io), 0);
   assert.match(none.lines.join('\n'), /No checks reported on .*: nothing to wait for/);

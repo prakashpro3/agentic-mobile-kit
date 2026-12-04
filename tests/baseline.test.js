@@ -73,6 +73,8 @@ test('typecheck and tests: failures the base branch already had pass; new ones f
   const tests = check(dir, 'test');
   assert.strictEqual(tests.code, 0, tests.out);
   assert.match(tests.out, /test: 2 problem\(s\), all already on main/);
+  // the base's copy isn't a git worktree the developer would see in their list
+  assert.strictEqual(execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(l => l.startsWith('worktree ')).length, 1);
 
   write(dir, 'types.txt', 'src/old.ts(9,7): error TS2322: Type \'string\' is not assignable to type \'number\'.\nsrc/b.ts(1,14): error TS2304: Cannot find name \'c\'.\n');
   write(dir, 'tests.json', JSON.stringify({ 'src/__tests__/old.test.js': ['Old › still broken'], 'src/__tests__/empty.test.js': null, 'src/__tests__/b.test.js': ['B › adds'] }));
@@ -167,6 +169,20 @@ test('pre-commit lint (staged): errors a file had at HEAD don\'t block a commit;
   // no ESLint CLI to compare with: 3, so the hook lints the files as before
   fs.rmSync(path.join(dir, 'node_modules/eslint/bin'), { recursive: true });
   assert.strictEqual(staged('src/a.js').code, 3);
+});
+
+test('--brief (the pre-push hook): no list of old failures, only the verdict; ESLint that gives no report says what it said', () => {
+  const dir = app();
+  write(dir, 'src/b.ts', 'export const b = 2;\n');
+  const brief = spawnSync(process.execPath, [path.join(KIT, 'baseline.js'), 'typecheck', '--brief'], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
+  assert.strictEqual(brief.status, 0, brief.stdout + brief.stderr);
+  assert.match(brief.stdout, /typecheck: 1 problem\(s\), all already on main/);
+  assert.doesNotMatch(brief.stdout, /src\/old\.ts\(3,7\)/, 'not the old failure itself');
+  assert.match(check(dir, 'typecheck').out, /src\/old\.ts\(3,7\)/, 'without --brief: all of it, as quick keeps in its log');
+  // ESLint stopping before it reports
+  write(dir, 'src/b.js', 'const y = 2; // BAD new\n');
+  write(dir, 'node_modules/eslint/bin/eslint.js', 'console.error("Oops! Something went wrong! :(");\nconsole.error("ESLint couldn\'t find the config \\"airbnb\\" to extend from.");\nprocess.exit(2);\n');
+  assert.match(check(dir, 'lint').out, /lint: failed, and it can't be compared with main \([0-9a-f]{7}\): ESLint gave no report \(it said: ESLint couldn't find the config "airbnb" to extend from\.\)/);
 });
 
 test('no base branch to compare with: a failure stays a failure', () => {

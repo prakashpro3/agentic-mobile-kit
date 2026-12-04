@@ -29,6 +29,9 @@ const { spawnSync, execFileSync } = require('child_process');
 
 const check = process.argv[2];
 const related = check === 'test' && process.argv.includes('--related');
+// --brief (the pre-push hook): the tool's own output only when its failure can't be compared with the base, where it
+// says why; not the old failures it lists, all already on the base (pages of them in an app with many)
+const brief = process.argv.includes('--brief');
 if (!['lint', 'typecheck', 'test', 'base', 'staged', 'pushed'].includes(check)) {
   console.error('usage: node scripts/amk/baseline.js lint|typecheck|test|base|staged <files>|pushed');
   process.exit(2);
@@ -136,16 +139,21 @@ function baseRef() {
   return { ref, note: ref === refs[0] ? '' : `comparing with ${ref}, as ${refs[0]} has no package.json where it meets this branch (AMK_BASE sets the base)` };
 }
 
-// the base commit, checked out once into a temporary worktree that shares the app's node_modules
+// the base commit, written once into a temporary folder that shares the app's node_modules: through a temporary index,
+// not as a git worktree, which the developer would see in their list of worktrees (and kits before 0.17.7 made one)
 function baseWorktree(sha) {
   const dir = path.join(scratch, sha);
+  if (fs.existsSync(path.join(dir, '.git'))) { git('worktree', 'remove', '--force', dir); fs.rmSync(dir, { recursive: true, force: true }); }
   if (!fs.existsSync(path.join(dir, 'package.json'))) {
-    for (const old of fs.readdirSync(scratch).filter(f => !f.startsWith(sha) && /^[0-9a-f]{40}/.test(f))) {
+    for (const old of fs.readdirSync(scratch).filter(f => !f.startsWith(sha) && /^[0-9a-f]{40}$/.test(f))) {
       git('worktree', 'remove', '--force', path.join(scratch, old));
       fs.rmSync(path.join(scratch, old), { recursive: true, force: true });
     }
     git('worktree', 'prune');
-    execFileSync('git', ['worktree', 'add', '--detach', '--force', dir, sha], { cwd: root, stdio: 'ignore' });
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(scratch, `${sha}.index`) };
+    execFileSync('git', ['read-tree', sha], { cwd: root, env, stdio: 'ignore' });
+    execFileSync('git', ['checkout-index', '--all', '--force', `--prefix=${slash(dir)}/`], { cwd: root, env, stdio: 'ignore' });
+    fs.rmSync(env.GIT_INDEX_FILE, { force: true });
   }
   // linked when missing: a copy made before the app's dependencies were installed has none
   const link = path.join(dir, 'node_modules');
@@ -206,13 +214,16 @@ const eslintArgs = (() => {
   return [];
 })();
 
-// ESLint errors in files that they didn't have at sha (null without ESLint's report)
+// ESLint errors in files that they didn't have at sha (null without ESLint's report; lintWhy then says what ESLint said)
+let lintWhy = '';
 function lintErrorsNotAt(sha, files, eslint) {
   const lint = (args, input) => {
     const r = spawnSync(process.execPath, [eslint, '--format', 'json', ...eslintArgs, ...args], { cwd: root, input, encoding: 'utf8', maxBuffer: 2 ** 28 });
     try {
       return JSON.parse(r.stdout);
     } catch {
+      const lines = `${r.stderr || ''}\n${r.stdout || ''}`.split('\n').map(l => l.trim()).filter(Boolean);
+      lintWhy = (lines.find(l => /\b(error|couldn't|could not|cannot|failed to)\b/i.test(l)) || lines[0] || '').slice(0, 300);
       return null;
     }
   };
@@ -245,7 +256,10 @@ function newLintErrors(sha) {
   if (!eslint) return { reason: 'ESLint isn\'t installed' };
   const files = changed.filter(f => /\.(js|jsx|ts|tsx)$/.test(f) && !f.startsWith('scripts/amk/') && fs.existsSync(path.join(root, f)));
   const fresh = lintErrorsNotAt(sha, files, eslint);
-  return fresh ? { fresh, files: files.length } : { reason: 'ESLint gave no report' };
+  if (fresh) return { fresh, files: files.length };
+  // a config in a folder above the app (a git worktree inside the main checkout) that ESLint reads too
+  const above = eslintArgs.length ? ': ESLint also reads the config files of the folders above the app; "root": true in the app\'s own config stops that' : '';
+  return { reason: `ESLint gave no report${lintWhy ? ` (it said: ${lintWhy})` : ''}${above}` };
 }
 
 if (check === 'base') {
@@ -310,7 +324,8 @@ if (check === 'staged') {
 // --related: the tests of the files changed since where this branch left the base (the whole suite without one)
 const since = related && jest && (() => { const f = baseRef(); return f && git('merge-base', 'HEAD', f.ref); })();
 const now = runScript(root, since ? [`--changedSince=${since}`] : []);
-process.stdout.write(now.out);
+if (!brief || now.code === 0) process.stdout.write(now.out);
+else process.on('exit', code => { if (code === 3) fs.writeSync(1, now.out); });
 if (related) console.log(since ? `test: only the tests related to the files changed since ${since.slice(0, 7)} (verify.sh quick without --related runs them all)`
   : `test: every test ran, as ${jest ? 'there\'s no base branch to compare with' : 'the test script isn\'t Jest'}`);
 if (now.code === 0) process.exit(0);

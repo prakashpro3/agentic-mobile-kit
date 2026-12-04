@@ -21,13 +21,13 @@ Other AI workflow frameworks in this project (Superpowers, BMAD, proAgents, …)
 | Add a library (ask first) | `npx expo install <package>` (the SDK's version) |
 | Lint, typecheck, test (each skips what the app lacks) | `sh scripts/amk/pm-run.sh lint` (or `typecheck`, `test`) |
 | Check dependency versions and app config | `npx expo install --check`, `npx expo-doctor` |
-| Check on devices (release builds, Maestro flows, screenshots) | `sh scripts/amk/verify.sh all --spec <id>`; some screens: `--screens phone` (or `tablet`, `landscape`, …); smoke flows: `--tags smoke`; mock API: `--mock`; largest text: `--large-text`; dark mode: `--dark`; a real iPhone or iPad the user names: `AMK_IOS_DEVICE=<its UDID>` (the flows clear its app data); devices the user picks: a line each in `.amk/devices` (`AMK_ANDROID_AVD=<name>`) |
+| Check on devices (release builds, Maestro flows, screenshots) | `sh scripts/amk/verify.sh all --spec <id>`; some screens: `--screens phone` (or `tablet`, `landscape`, …); smoke flows: `--tags smoke`; mock API: `--mock`; largest text: `--large-text`; dark mode: `--dark`; a real iPhone or iPad the user names: `AMK_IOS_DEVICE=<its UDID>` (the flows clear its app data); devices the user picks: a line each in `.amk/devices` (`AMK_ANDROID_AVD=<name>`); by hand: `verify.sh install android [device]`; on the installed debug build: `--installed` |
 | Check devices at the same time | `sh scripts/amk/verify.sh plan --spec <id>` prints a command per device, each for an `m-device-checker` subagent |
 | After each task: lint, typecheck and the tests of the changed files | `sh scripts/amk/verify.sh quick --related` |
 | React Native mistakes, flow problems and oversized files or functions in this branch's changes (`verify.sh quick` runs it) | `node scripts/amk/rn-check.js` |
-| Specs and the plan: progress, checks, a spec's tests and flows, the living spec, planning | `node scripts/amk/specs.js status` (or `check`, `tests <id>`, `flow <id>`, `merge <id>`, `check --plan`, `plan-folder`, `import <file>`, `start [<id>]`) |
+| Specs, the living spec and the plan | `node scripts/amk/specs.js status` (or `check`, `tests <id>`, `flow <id>`, `merge <id>`, `check --plan`, `plan-folder`, `import <file>`, `start [<id>]`) |
 | Unattended (a person starts it; never skipping permission prompts): its PRs' review fixes, `amk-fix` bugs, then approved features | `node scripts/amk/autopilot.js [--reviews \| --bugs \| --features]`; first `node scripts/amk/autopilot.js check` |
-| A feature's PR: checks (with a failure's log), review comments, auto-merge, main merged into stacked branches | `node scripts/amk/pr.js checks` (or `comments`, `automerge`, `forward`) |
+| A feature's PR: checks, review comments, auto-merge, stacked branches | `node scripts/amk/pr.js checks` (or `comments`, `automerge`, `forward`) |
 | Check a release before tagging it (versions, store review rules, debug leftovers) | `node scripts/amk/release-check.js` |
 | Signed release builds (a person runs them: they use the signing keys) | `sh scripts/amk/release-build.sh android`, `sh scripts/amk/release-build.sh ios` |
 

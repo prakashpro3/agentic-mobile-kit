@@ -81,7 +81,11 @@ function tidyLog(log) {
   const kept = rows.some(r => r.job !== 'checks') ? rows.filter(r => r.job !== 'checks') : rows;
   return kept.map((r, i) => (i && kept[i - 1].head === r.head ? r.text : `== ${r.head}\n${r.text}`)).join('\n');
 }
-async function checks(branch, { waitMs = 30 * 60e3, pollMs = 30e3, firstMs = 3 * 60e3 } = {}, io = IO) {
+// a repository with no CI set up (no workflow, nor another service's file) reports no checks: no use waiting for some
+const CI_FILES = ['.github/workflows', 'codemagic.yaml', 'bitrise.yml', '.circleci', 'azure-pipelines.yml', '.buildkite', '.eas/workflows', 'Jenkinsfile', '.travis.yml'];
+const ciSetUp = (root = ROOT) => CI_FILES.some(f => { try { const s = fs.statSync(path.join(root, f)); return !s.isDirectory() || fs.readdirSync(path.join(root, f)).length > 0; } catch { return false; } });
+// (half a minute even then: a GitHub app, such as a preview deploy, reports checks without a file in the repository)
+async function checks(branch, { waitMs = 30 * 60e3, pollMs = 30e3, firstMs = ciSetUp() ? 3 * 60e3 : 30e3 } = {}, io = IO) {
   const pr = io.gh(['pr', 'view', branch, '--json', 'number,url,state,headRefOid']);
   if (!pr) { io.log(`No pull request for ${branch} here, or gh isn't signed in: no checks to wait for.`); return 2; }
   const start = io.now();
@@ -236,7 +240,7 @@ function forward(main, { check = true } = {}, cfg = settings(), io = IO) {
   return code;
 }
 
-module.exports = { checks, automerge, comments, forward, settings, mergeMethod, branchNow, IO };
+module.exports = { checks, automerge, comments, forward, settings, mergeMethod, branchNow, IO, ciSetUp };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

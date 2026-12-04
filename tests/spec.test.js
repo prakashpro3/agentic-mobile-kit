@@ -250,6 +250,33 @@ test('flow <id> writes a block for each scenario, never over a flow that\'s ther
   assert.match(run(dir, 'flow', 'LOGIN-1').out, /Each of the 1 scenarios has a block/);
 });
 
+test('in a planning folder (the plan branch): start and status name the app\'s folder to build in', () => {
+  const dir = tmpDir('amk-spec-planfolder-');
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g(dir, 'init', '-q', '-b', 'main');
+  write(dir, 'specs/plan.md', '# Plan\n');
+  g(dir, 'add', '-A'); g(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'app');
+  const planDir = `${dir}-plan`;
+  g(dir, 'worktree', 'add', '-q', '-b', 'plan', planDir);
+  const real = fs.realpathSync(dir);
+  const started = run(planDir, 'start');
+  assert.strictEqual(started.code, 1);
+  assert.ok(started.out.includes(`This folder is on the plan branch, for planning: build in the app's folder, ${real}: open a session there, then /m-feature build (or m-continue).`) || started.out.includes(`build in the app's folder, ${dir}:`), started.out);
+  assert.match(run(planDir, 'status').out, /This folder is for planning\. Features are built in the app's folder, \S+: open a session there/);
+  fs.rmSync(planDir, { recursive: true, force: true });
+});
+
+test('flows of an app\'s other flavor, in .maestro/<flavor>/: tests lists them, flow finds one there, and flow --flavor writes there', () => {
+  const dir = tmpDir('amk-spec-variant-');
+  write(dir, 'specs/M-1/requirements.md', '# M-1\n\n## ADDED Requirements: team\n\n### Requirement: Reps\nThe app SHALL list reps.\n\n#### Scenario: A list\n- GIVEN reps\n- WHEN it opens\n- THEN they show\n');
+  write(dir, 'specs/M-2/requirements.md', '# M-2\n\n## ADDED Requirements: team\n\n### Requirement: Stats\nThe app SHALL show stats.\n\n#### Scenario: Numbers\n- GIVEN calls\n- WHEN it opens\n- THEN numbers show\n');
+  write(dir, '.maestro/manager/M-1.yaml', 'appId: x\n---\n# Scenario 1: A list\n- launchApp\n');
+  assert.match(run(dir, 'tests', 'M-1').out, /M-1 \(this change\): \.maestro\/manager\/M-1\.yaml/);
+  assert.match(run(dir, 'flow', 'M-1').out, /^\.maestro\/manager\/M-1\.yaml already there, so nothing was written/m);
+  assert.match(run(dir, 'flow', 'M-2', '--flavor', 'manager').out, /^\.maestro\/manager\/M-2\.yaml: a block for each of the 1 scenarios/m);
+  assert.ok(fs.existsSync(path.join(dir, '.maestro/manager/M-2.yaml')) && !fs.existsSync(path.join(dir, '.maestro/M-2.yaml')));
+});
+
 test('status: specs not done in another git worktree or on a local branch, with where; and kit files kept out of git that aren\'t AGENTS.md\'s version', () => {
   const dir = tmpDir('amk-spec-away-');
   const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

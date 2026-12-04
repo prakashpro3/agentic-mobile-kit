@@ -10,5 +10,5 @@ case $what in
 esac
 # each passes when the app's script passes, or when all its failures were already on the base branch
 # baseline.js exits with 3 when a failing check can't be compared with the base, which isn't the same as new problems
-node scripts/amk/baseline.js typecheck || { [ $? = 3 ] && echo "pre-push: the typecheck failed and couldn't be compared with the base: see why above" >&2 || echo "pre-push: fix the new type errors above" >&2; exit 1; }
-node scripts/amk/baseline.js test || { [ $? = 3 ] && echo "pre-push: the tests failed and couldn't be compared with the base: see why above" >&2 || echo "pre-push: fix the new test failures above" >&2; exit 1; }
+node scripts/amk/baseline.js typecheck --brief || { [ $? = 3 ] && echo "pre-push: the typecheck failed and couldn't be compared with the base: see why above" >&2 || echo "pre-push: fix the new type errors above" >&2; exit 1; }
+node scripts/amk/baseline.js test --brief || { [ $? = 3 ] && echo "pre-push: the tests failed and couldn't be compared with the base: see why above" >&2 || echo "pre-push: fix the new test failures above" >&2; exit 1; }

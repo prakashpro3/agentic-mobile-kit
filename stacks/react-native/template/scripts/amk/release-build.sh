@@ -37,6 +37,18 @@ if [ -f .amk-mock ]; then
   done < .amk-mock
 fi
 mkdir -p "$out"
+# a git worktree's node_modules linked to the main checkout's breaks a release build (Metro doesn't follow the link): a
+# copy that shares its disk space (a clone on macOS, hard links elsewhere) for the build, and the link again after
+if [ -L node_modules ]; then
+  link=$(readlink node_modules)
+  case $link in /*) from=$link ;; *) from=$(pwd)/$link ;; esac
+  echo "release-build: node_modules links to $from, which a release build can't use: a copy sharing its disk space, for this build"
+  rm node_modules
+  case $(uname -s) in Darwin) cp -cR "$from" node_modules 2> /dev/null ;; *) cp -al "$from" node_modules 2> /dev/null ;; esac ||
+    { rm -rf node_modules; cp -R "$from" node_modules; }
+  trap 'rm -rf node_modules; ln -s "$link" node_modules' EXIT
+  trap 'exit 130' INT TERM
+fi
 
 # secret VAR "question": read it without echo, unless it's already set
 secret() {
