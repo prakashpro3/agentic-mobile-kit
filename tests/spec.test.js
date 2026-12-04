@@ -258,10 +258,12 @@ test('in a planning folder (the plan branch): start and status name the app\'s f
   g(dir, 'add', '-A'); g(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'app');
   const planDir = `${dir}-plan`;
   g(dir, 'worktree', 'add', '-q', '-b', 'plan', planDir);
-  const real = fs.realpathSync(dir);
   const started = run(planDir, 'start');
   assert.strictEqual(started.code, 1);
-  assert.ok(started.out.includes(`This folder is on the plan branch, for planning: build in the app's folder, ${real}: open a session there, then /m-feature build (or m-continue).`) || started.out.includes(`build in the app's folder, ${dir}:`), started.out);
+  // (git writes the folder its own way: forward slashes on Windows too)
+  const named = /This folder is on the plan branch, for planning: build in the app's folder, (.+): open a session there, then \/m-feature build \(or m-continue\)\./.exec(started.out);
+  assert.ok(named, started.out);
+  assert.strictEqual(path.basename(named[1].replace(/\\/g, '/')), path.basename(dir));
   assert.match(run(planDir, 'status').out, /This folder is for planning\. Features are built in the app's folder, \S+: open a session there/);
   fs.rmSync(planDir, { recursive: true, force: true });
 });
