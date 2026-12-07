@@ -36,6 +36,11 @@
 #   install         the check build (a release build signed with the debug key, no crash report or source map uploads)
 #                   installed on one device, to try by hand: the one named (a serial adb lists, an emulator's name, a
 #                   simulator or iPhone's name or UDID), else the usual one; no flows. --no-build installs the last build
+#   --debug         run the flows on a debug build that loads its JavaScript from Metro: built and installed only when its
+#                   native side changed (node scripts/amk/native-hash.js), so a check after a JavaScript change takes no
+#                   build; Metro is started from this folder when it isn't running, and keeps running. For checks while
+#                   building and fixing: the final check is a release build. Simulators, emulators and Android phones;
+#                   its evidence goes in <label>-debug/
 #   --installed     run the flows on the app already installed (your debug build), with Metro running, without building
 #                   or installing: simulators, emulators and Android phones. Its ID: the project's, or with .debug
 #                   (AMK_APP_ID sets it). Its evidence goes in <label>-installed/
@@ -118,6 +123,7 @@ flavor_arg="" scheme_arg="" scheme_default=${AMK_IOS_SCHEME:-}
 large=0
 dark=0
 installed=0
+debug=0
 while [ $# -gt 0 ]; do
   case $1 in
     --spec) spec=$2; shift 2 ;;
@@ -129,6 +135,7 @@ while [ $# -gt 0 ]; do
     --large-text) large=1; shift ;;
     --dark) dark=1; shift ;;
     --installed) installed=1; no_build=1; shift ;;
+    --debug) debug=1; installed=1; no_build=1; shift ;;
     --screens) only=$2; shift 2 ;;
     --no-build) no_build=1; shift ;;
     --mock) mock=1; shift ;;
@@ -165,7 +172,7 @@ fi
 [ "$large" = 0 ] || apart="${apart:+$apart-}large-text"
 [ "$dark" = 0 ] || apart="${apart:+$apart-}dark"
 # a debug build, with its dev overlays: screenshots apart from the release build's
-[ "$installed" = 0 ] || apart="${apart:+$apart-}installed"
+[ "$installed" = 0 ] || apart="${apart:+$apart-}$([ "$debug" = 1 ] && echo debug || echo installed)"
 # install: one device, a phone
 [ "$install_only" = 0 ] || only=phone-portrait
 [ -z "$device_arg" ] || [ "$mode" != ios ] || AMK_IOS_DEVICE=$device_arg
@@ -447,11 +454,94 @@ done
 # --installed: a debug build loads its JavaScript from Metro, on this machine: running, with the bundle built once before
 # the first flow (the first launch would wait for it, and time out)
 metro_ready() {
+  # whose Metro: one serving another folder (another app, a git worktree of this one) gives the app that folder's
+  # JavaScript
+  pid=$(lsof -nP -iTCP:8081 -sTCP:LISTEN -t 2> /dev/null | head -n 1) || pid=
+  from=$([ -z "$pid" ] || lsof -a -p "$pid" -d cwd -Fn 2> /dev/null | sed -n 's/^n//p' | head -n 1) || from=
+  if [ -n "$from" ] && [ "$(cd "$from" 2> /dev/null && pwd -P)" != "$(pwd -P)" ]; then
+    echo "$1: Metro on port 8081 runs from $from, not this folder, so the app would show that folder's JavaScript: stop it (kill $pid), or check from there"
+    return 1
+  fi
   curl -s -m 3 http://localhost:8081/status 2> /dev/null | grep -q packager-status:running || {
     echo "$1: --installed runs the flows on your debug build, which loads its JavaScript from Metro: start it first (npx react-native start, or npx expo start)"
     return 1
   }
   curl -s -m 600 "http://localhost:8081/index.bundle?platform=$1&dev=true" > /dev/null 2>&1 || true
+}
+# --debug: Metro, started from this folder when nothing serves port 8081, and left running for the next check
+metro_up() {
+  curl -s -m 3 http://localhost:8081/status 2> /dev/null | grep -q packager-status:running && return 0
+  if grep -q '"expo"' package.json 2> /dev/null; then start="npx expo start --port 8081"; else start="npx react-native start --port 8081"; fi
+  mkdir -p "$root/.amk"
+  nohup $start < /dev/null > "$root/.amk/metro.log" 2>&1 &
+  echo $! > "$root/.amk/metro.pid"
+  n=0
+  until curl -s -m 3 http://localhost:8081/status 2> /dev/null | grep -q packager-status:running; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || { echo "verify: Metro didn't start in 2 minutes: see .amk/metro.log"; return 1; }
+    sleep 3
+  done
+  echo "verify: started Metro from this folder ($start, log in .amk/metro.log); it keeps running for the next check: kill $(cat "$root/.amk/metro.pid") stops it"
+}
+# --debug: the debug build on device $2 ($1: android or ios), built when its native side changed since the last one
+# (native-hash.js) or there's none, and installed when what's on the device isn't that one: a check after a change to
+# JavaScript only takes no build, as the app loads the latest from Metro. Its ID, from the build, in $debug_id
+debug_app() {
+  if [ -L node_modules ]; then
+    echo "$1: node_modules is a link, which Metro can't serve the app from: install this folder's own (rm node_modules, then sh scripts/amk/install-deps.sh)"
+    return 1
+  fi
+  hash=$(node scripts/amk/native-hash.js) || return 1
+  mark="$root/.amk/debug-$1-$(printf %s "$2" | tr -c 'A-Za-z0-9._-' _)"
+  built="$root/.amk/debug-build-$1"
+  if [ "$1" = android ]; then
+    art=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}debug/*.apk 2> /dev/null | head -n 1 || true)
+  else
+    art=$(ls -dt ios/DerivedData/Build/Products/Debug-iphonesimulator/*.app 2> /dev/null | head -n 1 || true)
+  fi
+  if [ "$(cat "$built" 2> /dev/null)" != "$hash" ] || [ -z "$art" ]; then
+    echo "$1: building a debug build (its native side changed, or there's none yet); after this, a JavaScript change needs none"
+    sh scripts/amk/prebuild.sh "$1" > "$evidence/prebuild-$1.log" 2>&1 || { echo "$1: expo prebuild FAILED, see ${evidence#"$root"/}/prebuild-$1.log"; return 1; }
+    if [ "$1" = android ]; then
+      if ! (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Debug" --no-daemon -q) > "$evidence/android-debug-build.log" 2>&1; then
+        echo "android: debug build FAILED, see ${evidence#"$root"/}/android-debug-build.log"; build_errors "$evidence/android-debug-build.log"; return 1
+      fi
+      apks=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}debug/*.apk 2> /dev/null || true)
+      art=$(echo "$apks" | grep -e "-${abi:-none}-" | head -n 1)
+      [ -n "$art" ] || art=$(echo "$apks" | grep universal | head -n 1)
+      [ -n "$art" ] || art=$(echo "$apks" | head -n 1)
+    else
+      if ! CONFIGURATION=Debug sh scripts/amk/ios-build.sh > "$evidence/ios-debug-build.log" 2>&1; then
+        echo "ios: debug build FAILED, see ${evidence#"$root"/}/ios-debug-build.log"; build_errors "$evidence/ios-debug-build.log"; xcode_busy "$evidence/ios-debug-build.log"; return 1
+      fi
+      art=$(ls -dt ios/DerivedData/Build/Products/Debug-iphonesimulator/*.app 2> /dev/null | head -n 1 || true)
+    fi
+    [ -n "$art" ] || { echo "$1: the debug build left no app to install"; return 1; }
+    echo "$hash" > "$built"
+  fi
+  if [ "$1" = android ]; then
+    aapt2="$(ls -d "$sdk"/build-tools/*/ 2> /dev/null | sort -V | tail -n 1)aapt2"
+    debug_id=$("$aapt2" dump badging "$art" 2> /dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+    [ -n "$debug_id" ] || debug_id=$(sed -n 's/.*applicationId *=\{0,1\} *"\([^"]*\)".*/\1/p' android/app/build.gradle* 2> /dev/null | head -n 1)
+    there() { "$adb" -s "$2" shell pm path "$debug_id" 2> /dev/null | grep -q package:; }
+  else
+    debug_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$art/Info.plist" 2> /dev/null)
+    there() { xcrun simctl get_app_container "$2" "$debug_id" > /dev/null 2>&1; }
+  fi
+  if [ "$(cat "$mark" 2> /dev/null)" = "$hash" ] && there "$@"; then
+    echo "$1: the debug build on $2 is current: no build, the flows load the latest JavaScript from Metro"
+  else
+    if [ "$1" = android ]; then
+      out=$("$adb" -s "$2" install -r -t "$art" 2>&1) || { echo "$1: the debug build didn't install on $2: $(printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1)"; return 1; }
+    else
+      xcrun simctl bootstatus "$2" -b > /dev/null
+      xcrun simctl install "$2" "$art" || { echo "ios: the debug build didn't install on $2"; return 1; }
+    fi
+    echo "$hash" > "$mark"
+    echo "$1: the debug build is on $2: the next checks reuse it while only JavaScript changes"
+  fi
+  [ "$1" != android ] || "$adb" -s "$2" reverse tcp:8081 tcp:8081 > /dev/null 2>&1 || true
+  metro_up
 }
 # --installed: the ID of the app already on device $2 ($1: android or ios): AMK_APP_ID, else the project's, or the
 # project's with .debug (a debug build's usual suffix); an Android device reaches Metro through adb reverse
@@ -1040,9 +1130,10 @@ ios() {
   unclaim "build-ios-$project"
   [ "$build_only" = 0 ] || { echo "ios: release build done"; return; }
   if [ "$installed" = 1 ]; then
-    [ -z "$reals" ] || { echo "ios: --installed runs on simulators, not on a real iPhone or iPad (its flows there need the app's file)"; status=1; return; }
+    [ -z "$reals" ] || { echo "ios: --installed and --debug run on simulators, not on a real iPhone or iPad (its flows there need the app's file)"; status=1; return; }
+    if [ "$debug" = 1 ]; then debug_app ios "$device" || { status=1; return; }; fi
     metro_ready ios || { status=1; return; }
-    app_id=$(installed_id ios "$device") || { status=1; return; }
+    if [ "$debug" = 1 ]; then app_id=$debug_id; else app_id=$(installed_id ios "$device") || { status=1; return; }; fi
     tablet=""
     large_text simulator "$device"; dark_mode simulator "$device"
   else
@@ -1062,6 +1153,7 @@ ios() {
       else
         xcrun simctl bootstatus "$d" -b > /dev/null
         xcrun simctl install "$d" "$app"
+      rm -f "$root/.amk/debug-ios-$(printf %s "$d" | tr -c 'A-Za-z0-9._-' _)"
       fi
       if is_real "$d"; then large_text real "$d"; dark_mode real "$d"; else large_text simulator "$d"; dark_mode simulator "$d"; fi
     done
@@ -1329,6 +1421,8 @@ start_emulator() {
 # installs the build on $1, or prints why it didn't. An emulator with the app signed with another key (an earlier
 # build of another kind) gets it removed first, with its data: a phone's app and data are left alone
 install_on() {
+  # a release build replaces a debug build there: the next --debug installs that again
+  rm -f "$root/.amk/debug-android-$(printf %s "$1" | tr -c 'A-Za-z0-9._-' _)"
   out=$("$adb" -s "$1" install -r "$apk" 2>&1) && return 0
   case "$1 $out" in
     emulator-*INSTALL_FAILED_UPDATE_INCOMPATIBLE* | emulator-*"signatures do not match"*)
@@ -1459,8 +1553,9 @@ android() {
   unclaim "build-android-$project"
   [ "$build_only" = 0 ] || { echo "android: release build done"; return; }
   if [ "$installed" = 1 ]; then
+    if [ "$debug" = 1 ]; then debug_app android "$device" || { status=1; return; }; fi
     metro_ready android || { status=1; return; }
-    app_id=$(installed_id android "$device") || { status=1; return; }
+    if [ "$debug" = 1 ]; then app_id=$debug_id; else app_id=$(installed_id android "$device") || { status=1; return; }; fi
     tablet=""
   else
     # apps that split APKs by CPU type get one per type: take this device's, else the universal one

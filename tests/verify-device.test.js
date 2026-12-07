@@ -606,6 +606,49 @@ test('verify.sh: where the check stands, for the status line: build, install, th
   assert.deepStrictEqual(fs.readdirSync(path.join(failed.app, '.amk/progress')), []);
 });
 
+test('verify.sh android --debug: a debug build built and installed only when its native side changed, then flows on it with Metro; Metro from another folder refused', { skip }, () => {
+  const log = 'echo "$*" >> "$FAKE_STATE.maestro"; touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
+  const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n', '.gitignore': '.amk/\nandroid/app/build/\n' };
+  const args = ['android', '--flavor', 'x', '--debug', '--spec', 'x1', '--screens', 'phone-portrait'];
+  // Metro running from this folder (curl), nothing else on the port (lsof); the debug build's APK as Gradle makes it
+  const setup = (lsof = '') => app => {
+    fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\necho "packager-status:running"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(app, '../bin/lsof'), `#!/bin/sh\n${lsof}\n`, { mode: 0o755 });
+    fs.appendFileSync(path.join(app, 'android/gradlew'), 'case "$*" in *Debug*) mkdir -p app/build/outputs/apk/x/debug && touch app/build/outputs/apk/x/debug/app-x-debug.apk ;; esac\n');
+  };
+  const fresh = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: setup() });
+  assert.strictEqual(fresh.status, 0, fresh.out);
+  assert.match(fresh.out, /android: building a debug build \(its native side changed, or there's none yet\)/);
+  assert.match(fresh.calls, /gradlew assembleXDebug/);
+  assert.doesNotMatch(fresh.calls, /assembleXRelease/);
+  assert.match(fresh.calls, /-s emulator-5556 install -r -t \S*debug\/app-x-debug\.apk/);
+  assert.match(fresh.calls, /-s emulator-5556 reverse tcp:8081 tcp:8081/);
+  assert.match(fresh.maestro, /APP_ID=com\.example\.app/);
+  assert.ok(fs.existsSync(path.join(fresh.app, '.amk/evidence/x1-debug/android')), 'evidence apart');
+  // the same native side, the build on the device: no build, no install
+  const marks = stale => app => {
+    setup()(app);
+    fs.mkdirSync(path.join(app, 'android/app/build/outputs/apk/x/debug'), { recursive: true });
+    fs.writeFileSync(path.join(app, 'android/app/build/outputs/apk/x/debug/app-x-debug.apk'), '');
+    const hash = stale || require('child_process').execFileSync(process.execPath, ['scripts/amk/native-hash.js'], { cwd: app, encoding: 'utf8' }).trim();
+    fs.mkdirSync(path.join(app, '.amk'), { recursive: true });
+    fs.writeFileSync(path.join(app, '.amk/debug-build-android'), `${hash}\n`);
+    fs.writeFileSync(path.join(app, '.amk/debug-android-emulator-5556'), `${hash}\n`);
+  };
+  const current = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: marks(), env: { FAKE_INSTALLED_ID: 'com.example.app' } });
+  assert.strictEqual(current.status, 0, current.out);
+  assert.match(current.out, /android: the debug build on emulator-5556 is current: no build, the flows load the latest JavaScript from Metro/);
+  assert.doesNotMatch(current.calls, /gradlew|install -r/);
+  // the native side changed since: built again
+  const changed = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: marks('an older native side'), env: { FAKE_INSTALLED_ID: 'com.example.app' } });
+  assert.match(changed.calls, /gradlew assembleXDebug/);
+  // Metro from another folder: its JavaScript isn't this app's
+  const other = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args,
+    prepare: setup('case "$*" in *-t*) echo 4242 ;; *cwd*) echo n/somewhere/else ;; esac') });
+  assert.notStrictEqual(other.status, 0);
+  assert.match(other.out, /android: Metro on port 8081 runs from \/somewhere\/else, not this folder, so the app would show that folder's JavaScript: stop it \(kill 4242\), or check from there/);
+});
+
 test('verify.sh shows a flow\'s setup note (a header line "Setup: …", or one ending in "first") before it runs it, once a run', { skip }, () => {
   const files = { '.maestro/x1-leads.yaml': '# The leads list, a rep\'s.\n# Setup: run node scripts/seed-leads.js (the rep\'s 12 leads)\nappId: ${APP_ID}\n---\n- launchApp\n# scroll to it first\n',
     '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
@@ -628,7 +671,7 @@ test('verify.sh install android [device]: the check build installed on one devic
   const phone = verifyAndroid({ connected: ['ZD22 -', 'emulator-5556 P35'], build: true, maestro: log, args: ['install', 'android', 'ZD22', '--flavor', 'x', '--no-build'] });
   assert.match(phone.out, /^android: installed on ZD22/m, phone.out);
   // --installed: no build, no install; the debug build's ID, Metro reached through adb reverse
-  const metro = app => fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\necho "packager-status:running"\n', { mode: 0o755 });
+  const metro = app => { fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\necho "packager-status:running"\n', { mode: 0o755 }); fs.writeFileSync(path.join(app, '../bin/lsof'), '#!/bin/sh\n', { mode: 0o755 }); };
   const files = { '.maestro/x1-home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
   const debug = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: log, files, prepare: metro, env: { FAKE_INSTALLED_ID: 'com.example.app.debug' },
     args: ['android', '--installed', '--spec', 'x1', '--screens', 'phone-portrait'] });
@@ -801,7 +844,7 @@ test('verify.sh --tags: only the flows with one of the tags in their header, inl
 // FAKE_UNTRUSTED: the iPhone doesn't open the app; FAKE_REFUSED_ONCE: not the first time; FAKE_FLOW_REFUSED_ONCE: not in
 // the first flow; FAKE_CLOSES: the app closes at once; FAKE_CRASH: it crashes in a flow
 const skipIos = process.platform !== 'darwin' && 'needs a Mac (PlistBuddy)';
-function verifyIos({ env = {}, team = 'ABCDE12345', args = ['ios', '--label', 'run'], crashes = '', files = {}, pods = true, sims: simList = null }) {
+function verifyIos({ env = {}, team = 'ABCDE12345', args = ['ios', '--label', 'run'], crashes = '', files = {}, pods = true, sims: simList = null, prepare = null }) {
   const dir = tmpDir('amk-verify-ios-');
   fs.cpSync(path.join(TEMPLATE, 'scripts/amk'), path.join(dir, 'app/scripts/amk'), { recursive: true });
   write(dir, 'state.crashes', crashes);
@@ -829,7 +872,7 @@ echo "xcodebuild $*" >> "$FAKE_STATE.calls"
 if [ -n "$FAKE_XCODE_BUSY" ]; then echo 'error: Could not compute dependency graph: MsgHandlingError(message: "unable to initiate PIF transfer session (operation in progress?)")'; exit 65; fi
 # FAKE_XCODE_LINK: a link error deep in a long log, after the warning about a pod's old iOS target
 if [ -n "$FAKE_XCODE_LINK" ]; then seq 1 3000 | sed 's/^/compiling /'; echo "warning: The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 12.4, but the range of supported deployment target versions is 15.0 to 27.2.99."; echo 'Undefined symbols for architecture arm64:'; echo 'ld: symbol(s) not found for architecture arm64'; echo 'error: Command PhaseScriptExecution failed with a nonzero exit code 0'; exit 65; fi
-case "$*" in *"-destination id="*) p=Release-iphoneos ;; *) p=Release-iphonesimulator ;; esac
+case "$*" in *"-destination id="*) p=Release-iphoneos ;; *"-configuration Debug"*) p=Debug-iphonesimulator ;; *) p=Release-iphonesimulator ;; esac
 mkdir -p "ios/DerivedData/Build/Products/$p/App.app"
 printf '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.app</string><key>CFBundleExecutable</key><string>App</string></dict></plist>\n' > "ios/DerivedData/Build/Products/$p/App.app/Info.plist"
 `, 0o755);
@@ -864,6 +907,7 @@ if [ -n "$FAKE_RUNNER_FAIL" ]; then echo "{\"flows\":[{\"error\":\"$FAKE_RUNNER_
   for (const f of ['Podfile', ...(pods ? ['Pods/Manifest.lock', 'build/generated/.keep'] : []), 'App.xcworkspace/contents.xcworkspacedata']) write(dir, `app/ios/${f}`, '');
   write(dir, 'bin/pod', '#!/bin/sh\necho "[!] CocoaPods could not find compatible versions"\nexit 1\n', 0o755);
   for (const [f, text] of Object.entries(files)) write(dir, `app/${f}`, text);
+  if (prepare) prepare(path.join(dir, 'app'));
   const r = spawnSync('sh', ['scripts/amk/verify.sh', ...args], {
     cwd: path.join(dir, 'app'), encoding: 'utf8',
     env: { ...process.env, FAKE_STATE: path.join(dir, 'state'), AMK_LOCK_DIR: path.join(dir, 'locks'), PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}`, AMK_IOS_DEVICE: '', AMK_IOS_TABLET: '', AMK_IOS_TEAM: '', AMK_DISK_GB: '50', ...env },
@@ -1004,6 +1048,20 @@ test('verify.sh in a git worktree: a device named for one run says to keep it in
   const inWt = run(path.join(dir, '.claude/worktrees/wt'), { AMK_ANDROID_AVD: 'Kit_Emu' });
   assert.match(inWt.stdout, new RegExp(`^verify: to use AMK_ANDROID_AVD=Kit_Emu in every run, here and in this repository's other worktrees, put it in ${fs.realpathSync(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.amk/devices \\(a line each\\)$`, 'm'), inWt.stdout + inWt.stderr);
   assert.doesNotMatch(run(dir, { AMK_ANDROID_AVD: 'Kit_Emu' }).stdout, /to use AMK_ANDROID_AVD/, 'the main checkout: AGENTS.md says where');
+});
+
+test('verify.sh ios --debug: a debug build for the simulator, installed, then the flows with Metro', { skip: skipIos }, () => {
+  const r = verifyIos({ args: ['ios', '--debug', '--label', 'run', '--screens', 'phone-portrait'], prepare: app => {
+    spawnSync('git', ['init', '-q'], { cwd: app });
+    fs.writeFileSync(path.join(app, '../bin/curl'), '#!/bin/sh\necho "packager-status:running"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(app, '../bin/lsof'), '#!/bin/sh\n', { mode: 0o755 });
+  } });
+  // (the stand-in Maestro saves no screenshot here, which fails the check: not what this test is about)
+  assert.match(r.out, /ios: flows 1\/1 passed/, r.out);
+  assert.match(r.out, /ios: building a debug build/);
+  assert.match(r.calls, /xcodebuild .*-configuration Debug/);
+  assert.doesNotMatch(r.calls, /-configuration Release/);
+  assert.match(r.calls, /xcrun simctl install SIM-1 \S*Debug-iphonesimulator\/App\.app/);
 });
 
 test('verify.sh install ios: the check build installed on the simulator, without flows', { skip: skipIos }, () => {

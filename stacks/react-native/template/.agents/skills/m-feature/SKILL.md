@@ -34,7 +34,7 @@ If the input describes a bug rather than new behavior, suggest `m-bugfix` and st
 2. Read `specs/current/<area>.md` for each area this touches: it says what the app does now. In an area with no living spec yet, read the code that implements it.
 3. **One intent.** The feature should be one thing you can say in a sentence. If it needs "and also", suggest splitting it into separate features, and ask.
 4. Fill `requirements.md`: the goal; the user stories (who it's for and why, each naming its requirements) and use cases (the journey and what can go differently, each alternative flow and exception naming the scenario that tests it); the requirements under `## ADDED`, `## MODIFIED` and `## REMOVED Requirements: <area>` (the format is in `specs/current/README.md`), with one SHALL per requirement and scenarios for the cases that matter; every edge-case line (or "n/a"); out of scope; open questions. Use the app's words from `docs/amk/glossary.md`; a new word, or one used two ways, gets settled with the user and added there. Then run `node scripts/amk/specs.js check specs/<id>/requirements.md`.
-5. If something is unclear, ask the user in rounds (`AGENTS.md`): every question you can ask now, each with the answer you recommend, as options to pick from where your tool has a question tool; the edge cases you'd add go in one multiple-choice question. Don't fill gaps with guesses.
+5. If something is unclear, ask the user in rounds (`AGENTS.md`); the edge cases you'd add go in one multiple-choice question. Don't fill gaps with guesses.
 6. Show the stories, use cases and requirements, with the answers worked in, and **stop until the user approves them**: a question of its own (Approve, or Change something), never part of a round, asked once no question is open. Give the user these questions to check them against:
    - Is this the problem you asked me to solve, with nothing extra in scope?
    - Could someone test each requirement without reading the code?
@@ -60,7 +60,7 @@ For each task, in order (a task with `after:` once those tasks are ticked; one w
 3. Commit with a clear message ending in `Spec: specs/<id>`.
 4. Tick the task in `tasks.md` and update the handoff block and log in `progress.md`.
 
-After the main screen's task, show the user its screenshot (beside the prototype's, if any) and **stop until they OK the look**: a wrong look then costs one screen, not five.
+After the main screen's task, show the user its screenshot (`verify.sh` with `--debug`; beside the prototype's, if any) and **stop until they OK the look**: a wrong look then costs one screen, not five.
 
 If building shows the plan is wrong: when the intent is the same, update `design.md` or `tasks.md` and tell the user what changed. A requirement that changes gets an entry under `## Changes after approval` in `requirements.md` (before and after, why, and the stories, scenarios, tasks, tests and flows it changes), and you stop for its approval, a question of its own. When the intent itself changed, or the scope grew into different work, stop and suggest finishing this feature small and starting a new one.
 
