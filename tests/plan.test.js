@@ -340,24 +340,26 @@ test('branch: a feature built feature by feature starts on a feature branch not 
   };
   const startLine = id => (/started from (\S+) \(its PR goes to ([^)\s]+)\)/.exec(read(dir, `specs/${id}/progress.md`)) || []).slice(1);
   // part 1, from main
-  let r = run(dir, 'branch', 'p1');
+  // a new one needs the user's choice of where: here, or a folder beside the app
+  assert.match(run(dir, 'branch', 'p1').out, /Where is p1 built\? Ask the user first, with your recommendation: in a folder of its own beside the app, recommended when it adds or upgrades a library or native SDK \(specs\.js branch p1 --worktree\), or on a branch here \(specs\.js branch p1 --here\)/);
+  let r = run(dir, 'branch', 'p1', '--here');
   assert.strictEqual(r.code, 0, r.out);
   assert.match(r.out, /^Started feature\/p1 from main\.$/m);
   assert.deepStrictEqual(startLine('p1'), ['main', 'main']);
   built('p1', 'Part one');
   // part 2, while part 1's PR is open: on part 1, so it has that code, and its PR goes there
   git(dir, 'switch', '-q', 'main');
-  r = run(dir, 'branch', 'p2');
+  r = run(dir, 'branch', 'p2', '--here');
   assert.match(r.out, /^Started feature\/p2 from feature\/p1, which isn't merged into main yet: p2 builds on it, and its PR goes there/m);
   assert.deepStrictEqual(startLine('p2'), ['feature/p1', 'feature/p1']);
   assert.match(git(dir, 'log', '--format=%s', 'feature/p2'), /p1 built/, 'part 1\'s code is there');
   built('p2', 'Part two');
   // part 3: the newest of them, or the one you're on
   git(dir, 'switch', '-q', 'main');
-  run(dir, 'branch', 'p3');
+  run(dir, 'branch', 'p3', '--here');
   assert.deepStrictEqual(startLine('p3'), ['feature/p2', 'feature/p2']);
   git(dir, 'switch', '-q', 'feature/p1');
-  run(dir, 'branch', 'p4');
+  run(dir, 'branch', 'p4', '--here');
   assert.deepStrictEqual(startLine('p4'), ['feature/p1', 'feature/p1'], 'the branch you\'re on');
   // an existing branch: switched to, nothing written
   git(dir, 'switch', '-q', 'main');
@@ -368,7 +370,7 @@ test('branch: a feature built feature by feature starts on a feature branch not 
   git(dir, 'merge', '-q', '--no-ff', '-m', 'Merge p1', 'feature/p1');
   git(dir, 'merge', '-q', '--squash', 'feature/p2');
   commit(dir, 'p2 (squashed)');
-  r = run(dir, 'branch', 'next');
+  r = run(dir, 'branch', 'next', '--here');
   assert.match(r.out, /^Started feature\/next from main\.$/m, r.out);
 });
 

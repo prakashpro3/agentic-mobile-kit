@@ -22,7 +22,10 @@
 //   node scripts/amk/specs.js changed-flows    the flows that reach what this branch changed since main: those using a
 //                                             testID a changed file sets (or running a subflow that does), and the flows
 //                                             changed themselves; verify.sh --changed runs them
-//   node scripts/amk/specs.js branch <id>      a feature built feature by feature: makes feature/<id>, on a feature branch
+//   node scripts/amk/specs.js branch <id> --worktree   the same in a folder of its own beside the app (../<app>-<id>), for a
+//                                             library or native SDK change; remove-worktree <id> removes it after merging
+//   node scripts/amk/specs.js branch <id> --here   a feature built feature by feature: makes feature/<id> (--here or --worktree,
+//                                             as the user chose: without either it says to ask), on a feature branch
 //                                             not merged into main yet when there is one (the one you're on, else the
 //                                             newest: part 1 of a feature split in parts), so it has that code; else main
 //   node scripts/amk/specs.js import <file>    a CSV export (a spreadsheet saved as CSV) or a Trello board's JSON export,
@@ -352,6 +355,10 @@ function status() {
   if (!rows.length) console.log('No specs yet.');
   const w = Math.max(0, ...rows.map(r => r.name.length));
   for (const r of rows) console.log(`${r.name.padEnd(w)}  ${r.state.padEnd(32)}  ${r.tasks}  (updated ${new Date(r.updated).toISOString().slice(0, 10)})`);
+  const main = mainRef();
+  for (const [id, dir] of featureFolders()) {
+    if (main && isAncestor(`feature/${id}`, main)) console.log(`\nfeature/${id} is merged, and its folder beside the app can go (its build output with it): node scripts/amk/specs.js remove-worktree ${id} (${dir})`);
+  }
   const away = elsewhere(new Set(rows.map(r => r.name)));
   if (away.length) {
     console.log('\nNot done, elsewhere in this repository (m-continue works on one there):');
@@ -781,15 +788,8 @@ function testsOnMain(id) {
 // a second folder of this repository on the plan branch: a git worktree, which holds only what git tracks, so the kit's
 // files an app keeps out of git (its skills, tool settings and hooks) are copied in from this folder
 const KIT_FOLDERS = ['.agents', '.claude', '.codex', '.antigravity', '.githooks', '.rulesync', 'rulesync.jsonc', '.kiro', '.cursor', '.opencode'];
-function planFolder() {
-  const top = git('rev-parse', '--show-toplevel');
-  if (!top) { console.error('Not in a git repository.'); return 1; }
-  const dir = path.join(path.dirname(top), `${path.basename(top)}-plan`);
-  if (fs.existsSync(dir)) { console.log(`${dir} is there already: open a session there, and run /m-feature plan.`); return 0; }
-  const main = exists('plan') || exists('origin/plan') ? null : mainRef();
-  const how = exists('plan') ? [dir, 'plan'] : exists('origin/plan') ? ['-b', 'plan', dir, 'origin/plan'] : main && ['--no-track', '-b', 'plan', dir, main];
-  if (!how) { console.error('No main branch found: set AMK_BASE to the branch features start from.'); return 1; }
-  try { execFileSync('git', ['worktree', 'add', ...how], { cwd: top, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { console.error(`git worktree add: ${String(e.stderr || e.message).trim()}`); return 1; }
+// the kit's files git doesn't track in folder top (a team that keeps .rulesync/ or .githooks/ out of git), copied into dir
+function copyKitFiles(top, dir) {
   const files = (git('-C', top, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...KIT_FOLDERS) || '').split('\n').filter(Boolean);
   const missed = [];
   for (const f of files) {
@@ -801,6 +801,88 @@ function planFolder() {
       else fs.copyFileSync(from, to); // its mode too: a hook stays executable
     } catch { missed.push(f); }
   }
+  // the version they're at, as sync records it
+  try { fs.mkdirSync(path.join(dir, '.amk'), { recursive: true }); fs.copyFileSync(path.join(top, '.amk', 'kit-version'), path.join(dir, '.amk', 'kit-version')); } catch {}
+  return { files, missed };
+}
+
+// the files git ignores that an app's folder often needs to build and run, and which may hold secrets: listed, never read
+const LOCAL_FILES = ['.env', '.env.*', '.maestro/.env*', 'android/local.properties', 'android/app/google-services.json', 'ios/GoogleService-Info.plist',
+  'ios/*/GoogleService-Info.plist', 'ios/.xcode.env.local'];
+// the folders of this repository's features built beside the app: feature/<id> -> its folder
+const featureFolders = () => new Map((git('worktree', 'list', '--porcelain') || '').split(/\n\s*\n/)
+  .map(b => [(/^branch refs\/heads\/feature\/(.+)$/m.exec(b) || [])[1], (/^worktree (.+)$/m.exec(b) || [])[1]]).filter(([id, dir]) => id && dir));
+
+// a feature built in a folder of its own beside the app, ../<app>-<id>: for a library or native SDK change, its own
+// node_modules and pods, and the main checkout left as it is. Its branch made as branch makes it, or the one there (this
+// folder then goes back to where it started: a branch is checked out in one folder at a time), with what git doesn't
+// carry that it needs: the kit's files, and the spec's draft that isn't committed yet
+function branchWorktree(id) {
+  const name = `feature/${id}`;
+  const top = git('rev-parse', '--show-toplevel');
+  const home = appFolder() || top;
+  if (!top || !home) { console.error('Not in a git repository.'); return 1; }
+  const dir = path.join(path.dirname(home), `${path.basename(home)}-${id}`);
+  const approved = () => Boolean(git('log', '--oneline', '-1', `--grep=docs(spec): ${id} approved`, name));
+  const next = () => `Open a session there (${dir}), then: sh scripts/amk/install-deps.sh, sh scripts/amk/pod-install.sh (for iOS), and ${approved() ? `/m-continue ${id}` : `/m-feature specs/${id}/requirements.md`}.`;
+  if (fs.existsSync(dir)) { console.log(`${dir} is there already. ${next()}`); return 0; }
+  let how;
+  if (exists(name)) {
+    if (branch() === name) {
+      if (git('status', '--porcelain', '--untracked-files=no')) { console.error(`Commit what's changed here first (git status): ${name} moves to ${dir}, and this folder goes back to where it started.`); return 1; }
+      const from = ((/started from (\S+)/.exec(read(`specs/${id}/progress.md`) || '') || [])[1] || mainRef() || 'main').replace(/^origin\//, '');
+      if (git('switch', '--quiet', from) === null && git('switch', '--quiet', '--detach', from) === null) { console.error(`git switch ${from} failed.`); return 1; }
+    }
+    how = [dir, name];
+  } else {
+    const { main, from } = featureBase();
+    if (!main) { console.error('No main branch found: set AMK_BASE to the branch features start from.'); return 1; }
+    how = ['--no-track', '-b', name, dir, from];
+  }
+  try { execFileSync('git', ['worktree', 'add', ...how], { cwd: top, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { console.error(`git worktree add: ${String(e.stderr || e.message).trim()}`); return 1; }
+  // the spec's draft, not committed yet: it goes along
+  const draft = (git('ls-files', '--others', '--exclude-standard', '--', `specs/${id}`) || '').split('\n').filter(Boolean);
+  for (const f of draft) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.copyFileSync(path.join(top, f), path.join(dir, f));
+    fs.rmSync(path.join(top, f));
+  }
+  try { fs.rmdirSync(path.join(top, 'specs', id)); } catch {}
+  if (how[0] === '--no-track') { const here = process.cwd(); process.chdir(dir); logStart(id, startLine(how[4])); process.chdir(here); }
+  const { files, missed } = copyKitFiles(home, dir);
+  const local = (git('-C', home, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...LOCAL_FILES) || '').split('\n')
+    .filter(f => f && !/\.(example|sample|template)$/.test(f));
+  console.log(`${dir}: ${name} is built there${how[0] === '--no-track' ? `, started from ${how[4]}` : ''}${files.length ? `, with the ${files.length - missed.length} kit file(s) git doesn't track` : ''}${draft.length ? ', and the spec\'s draft' : ''}.`);
+  if (missed.length) console.log(`  not copied (copy them by hand): ${missed.join(', ')}`);
+  if (local.length) console.log(`  Files git ignores that the app has here, which the kit doesn't read or copy (they may hold secrets): copy the ones it needs yourself:\n${local.map(f => `    ! cp ${path.join(home, f)} ${path.join(dir, f)}`).join('\n')}`);
+  console.log(`  ${next()} When its pull request has merged: node scripts/amk/specs.js remove-worktree ${id}, from ${home}.`);
+  return 0;
+}
+
+// a feature's folder beside the app, once it's done with: git worktree remove, which refuses while it has changes or
+// files git doesn't know (its build output, which git ignores, goes with it)
+function removeWorktree(id) {
+  const dir = featureFolders().get(id);
+  if (!dir) { console.error(`No folder of this repository is on feature/${id}.`); return 1; }
+  try { execFileSync('git', ['worktree', 'remove', dir], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) {
+    console.error(`${dir} stays: ${String(e.stderr || e.message).trim().split('\n').pop()} Commit or push what's there first; to drop it anyway: git worktree remove --force ${dir}`);
+    return 1;
+  }
+  const merged = mainRef() && isAncestor(`feature/${id}`, mainRef());
+  console.log(`${dir}: removed, with its build output.${merged ? ` feature/${id} is merged: git branch -d feature/${id} deletes it too.` : ''}`);
+  return 0;
+}
+
+function planFolder() {
+  const top = git('rev-parse', '--show-toplevel');
+  if (!top) { console.error('Not in a git repository.'); return 1; }
+  const dir = path.join(path.dirname(top), `${path.basename(top)}-plan`);
+  if (fs.existsSync(dir)) { console.log(`${dir} is there already: open a session there, and run /m-feature plan.`); return 0; }
+  const main = exists('plan') || exists('origin/plan') ? null : mainRef();
+  const how = exists('plan') ? [dir, 'plan'] : exists('origin/plan') ? ['-b', 'plan', dir, 'origin/plan'] : main && ['--no-track', '-b', 'plan', dir, main];
+  if (!how) { console.error('No main branch found: set AMK_BASE to the branch features start from.'); return 1; }
+  try { execFileSync('git', ['worktree', 'add', ...how], { cwd: top, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { console.error(`git worktree add: ${String(e.stderr || e.message).trim()}`); return 1; }
+  const { files, missed } = copyKitFiles(top, dir);
   console.log(`${dir}: on the plan branch${files.length ? `, with the ${files.length - missed.length} kit file(s) git doesn't track here` : ''}. It needs no installs or devices: open a session there and run /m-feature plan.`);
   if (missed.length) console.log(`  not copied (copy them by hand): ${missed.join(', ')}`);
   return 0;
@@ -843,7 +925,19 @@ function logStart(id, line) {
 // feature by feature: the branch a feature is built on. A feature branch not merged into main yet (part 1 of a feature
 // split in parts, its PR still open) is where the next one starts, so the next one has its code: the one you're on,
 // else the newest. Its PR then goes there, and pr.js forward moves it into main once that one merges
-function branchFeature(id) {
+// where a new feature branch starts: a feature branch not merged into main yet (the one you're on, else the newest), else main
+function featureBase() {
+  fetchOrigin();
+  const main = mainRef();
+  if (!main) return {};
+  const built = builtOn(main);
+  const open = (git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/feature/') || '').split('\n').filter(Boolean)
+    .filter(b => !isAncestor(b, main) && !built.has(b.slice(8)) && show(b, `specs/${b.slice(8)}/progress.md`) !== null);
+  return { main, from: open.includes(branch()) ? branch() : open[0] || main };
+}
+const startLine = from => `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')}: started from ${from} (its PR goes to ${from.replace(/^origin\//, '')})`;
+
+function branchFeature(id, here) {
   const name = `feature/${id}`;
   if (branch() === name) { console.log(`On ${name} already.`); return 0; }
   if (exists(name)) {
@@ -851,15 +945,15 @@ function branchFeature(id) {
     console.log(`Switched to ${name}, where ${id} is built.`);
     return 0;
   }
-  fetchOrigin();
-  const main = mainRef();
+  // a new feature: where it's built is the user's choice, asked first (m-feature)
+  if (!here) {
+    console.error(`Where is ${id} built? Ask the user first, with your recommendation: in a folder of its own beside the app, recommended when it adds or upgrades a library or native SDK (specs.js branch ${id} --worktree), or on a branch here (specs.js branch ${id} --here).`);
+    return 2;
+  }
+  const { main, from } = featureBase();
   if (!main) { console.error('No main branch found: set AMK_BASE to the branch features start from.'); return 1; }
-  const built = builtOn(main);
-  const open = (git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/feature/') || '').split('\n').filter(Boolean)
-    .filter(b => !isAncestor(b, main) && !built.has(b.slice(8)) && show(b, `specs/${b.slice(8)}/progress.md`) !== null);
-  const from = open.includes(branch()) ? branch() : open[0] || main;
   if (git('switch', '--quiet', '--no-track', '-c', name, from) === null) { console.error(`git switch -c ${name} ${from} failed.`); return 1; }
-  logStart(id, `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')}: started from ${from} (its PR goes to ${from.replace(/^origin\//, '')})`);
+  logStart(id, startLine(from));
   console.log(from === main ? `Started ${name} from ${main}.`
     : `Started ${name} from ${from}, which isn't merged into ${main.replace(/^origin\//, '')} yet: ${id} builds on it, and its PR goes there (pr.js forward moves it into ${main.replace(/^origin\//, '')} once ${from} merges).`);
   return 0;
@@ -1011,8 +1105,12 @@ if (require.main === module) {
     process.exitCode = start(args[0]);
   } else if (cmd === 'changed-flows') {
     for (const f of changedFlows()) console.log(f);
+  } else if (cmd === 'branch' && args[0] && args.includes('--worktree')) {
+    process.exitCode = branchWorktree(args[0]);
+  } else if (cmd === 'remove-worktree' && args[0]) {
+    process.exitCode = removeWorktree(args[0]);
   } else if (cmd === 'branch' && args[0]) {
-    process.exitCode = branchFeature(args[0]);
+    process.exitCode = branchFeature(args[0], args.includes('--here'));
   } else if (cmd === 'plan-folder') {
     process.exitCode = planFolder();
   } else if (cmd === 'import' && args[0]) {

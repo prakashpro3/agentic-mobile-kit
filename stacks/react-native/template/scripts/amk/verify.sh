@@ -912,7 +912,16 @@ quick() {
   # copies), when git ignores it here
   if [ ! -e node_modules ] && git check-ignore -q node_modules 2> /dev/null; then
     main=$(cd "$(git rev-parse --git-common-dir 2> /dev/null)/.." 2> /dev/null && pwd -P) || main=
-    if [ -n "$main" ] && [ "$main" != "$(pwd -P)" ] && [ -d "$main/node_modules" ]; then
+    # the same dependencies only: a folder for a library change (specs.js branch --worktree) installs its own
+    same=1
+    if [ -n "$main" ] && [ "$main" != "$(pwd -P)" ]; then
+      for f in package.json package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do
+        { [ -f "$f" ] || [ -f "$main/$f" ]; } || continue
+        cmp -s "$f" "$main/$f" || same=0
+      done
+    fi
+    if [ "$same" = 0 ]; then echo "quick: this git worktree has no node_modules, and its dependencies differ from the main checkout's: install its own (sh scripts/amk/install-deps.sh)"
+    elif [ -n "$main" ] && [ "$main" != "$(pwd -P)" ] && [ -d "$main/node_modules" ]; then
       case $(uname -s) in
         MINGW* | MSYS* | CYGWIN*) echo "quick: this git worktree has no node_modules: install its own (sh scripts/amk/install-deps.sh)" ;;
         *) ln -s "$main/node_modules" node_modules &&

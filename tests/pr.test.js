@@ -256,7 +256,7 @@ test('forward: a feature built feature by feature on another one\'s branch (spec
   write(dir, 'specs/current/home.md', `# Home\n\n## Requirements\n\n${req('Greeting')}`);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-qm', 'app');
-  const branch = id => execFileSync(process.execPath, ['scripts/amk/specs.js', 'branch', id], { cwd: dir, encoding: 'utf8' });
+  const branch = id => execFileSync(process.execPath, ['scripts/amk/specs.js', 'branch', id, '--here'], { cwd: dir, encoding: 'utf8' });
   const built = (id, name) => {
     write(dir, 'specs/current/home.md', `${read(dir, 'specs/current/home.md')}\n${req(name)}Source: specs/${id}\n`);
     write(dir, `src/${id}.ts`, `export const ${id} = 1;\n`);

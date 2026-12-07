@@ -505,6 +505,20 @@ test('verify.sh quick in a git worktree without node_modules: links the main che
   assert.doesNotMatch(again.stdout, /had no node_modules/);
 });
 
+test('verify.sh quick in a git worktree whose dependencies differ from the main checkout\'s (a library change): no link, install its own', { skip: process.platform === 'win32' && 'verify.sh needs sh' }, () => {
+  const dir = app({ scripts: { lint: 'node -e ""', typecheck: 'node -e ""', test: 'node -e ""' }, dependencies: { react: '19.2.3', 'react-native': '0.87.1' } });
+  for (const f of fs.readdirSync(KIT)) write(dir, `scripts/amk/${f}`, fs.readFileSync(path.join(KIT, f), 'utf8'));
+  write(dir, '.gitignore', 'node_modules\n.amk/\n.claude/\n');
+  commit(dir, 'kit');
+  write(dir, 'node_modules/.bin/tool', '');
+  spawnSync('git', ['worktree', 'add', '-q', '-b', 'wt', '.claude/worktrees/wt'], { cwd: dir });
+  const wt = path.join(dir, '.claude/worktrees/wt');
+  write(wt, 'package.json', JSON.stringify({ scripts: { lint: 'node -e ""', typecheck: 'node -e ""', test: 'node -e ""' }, dependencies: { react: '19.2.3', 'react-native': '0.87.1', 'react-native-new-sdk': '1.0.0' } }));
+  const r = spawnSync('sh', ['scripts/amk/verify.sh', 'quick'], { cwd: wt, encoding: 'utf8', env: { ...process.env, AMK_BASE: 'main', TMPDIR: tmpDir('amk-rncheck-tmp-') } });
+  assert.match(r.stdout, /^quick: this git worktree has no node_modules, and its dependencies differ from the main checkout's: install its own \(sh scripts\/amk\/install-deps\.sh\)$/m, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(path.join(wt, 'node_modules')));
+});
+
 test('verify.sh quick: a failing lint doesn\'t stop typecheck and tests, which run too', { skip: process.platform === 'win32' && 'verify.sh needs sh' }, () => {
   const dir = app({ scripts: { lint: 'node -e "process.exit(1)"', typecheck: 'node -e ""', test: 'node -e ""' }, dependencies: { react: '19.2.3', 'react-native': '0.87.1' } });
   for (const f of fs.readdirSync(KIT)) write(dir, `scripts/amk/${f}`, fs.readFileSync(path.join(KIT, f), 'utf8'));
