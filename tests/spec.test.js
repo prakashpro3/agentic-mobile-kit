@@ -271,9 +271,9 @@ test('branch <id> --worktree: the feature in a folder beside the app, with the s
   assert.match(fs.readFileSync(path.join(wt, 'specs/X-1/progress.md'), 'utf8'), /started from main/);
   assert.ok(fs.existsSync(path.join(wt, '.rulesync/hooks.jsonc')), 'the kit\'s untracked files');
   assert.ok(!fs.existsSync(path.join(wt, '.env')), 'a local file is never copied');
-  // (as git writes the folders: their real paths)
-  const real = fs.realpathSync(dir);
-  assert.ok(made.out.includes(`! cp ${path.join(real, '.env')} ${path.join(path.dirname(real), `${path.basename(real)}-X-1`, '.env')}`), made.out);
+  // (as git writes the folders: their real paths, the long form on Windows, so by their names)
+  const base = path.basename(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(made.out, new RegExp(`! cp \\S*${base}[\\\\/]\\.env \\S*${base}-X-1[\\\\/]\\.env`), made.out);
   assert.match(made.out, /Open a session there \(.+\), then: sh scripts\/amk\/install-deps\.sh, sh scripts\/amk\/pod-install\.sh \(for iOS\), and \/m-feature specs\/X-1\/requirements\.md\./);
   // a feature built here so far, approved: this folder goes back to main, the branch moves
   g(dir, 'switch', '-q', '-c', 'feature/X-2');
