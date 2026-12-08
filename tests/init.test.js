@@ -341,6 +341,9 @@ test('sync: uncommitted changes to the app\'s own files stay as they are; to a f
 
 test('sync: the kit\'s files git ignores here are as old as this checkout\'s last sync (.amk/kit-version), not team edits; in a git worktree it says the main checkout needs one too', () => {
   const dir = fakeApp();
+  // checkouts with Windows line endings, as Git for Windows makes them, on every system
+  git(dir, 'config', 'core.autocrlf', 'true');
+  git(dir, 'config', 'core.safecrlf', 'false');
   init(dir, { skipGenerate: true });
   assert.strictEqual(read(dir, '.amk/kit-version'), `${KIT_VERSION}\n`, 'init records it');
   fs.appendFileSync(path.join(dir, '.gitignore'), '.githooks/\n');
@@ -364,14 +367,13 @@ test('sync: the kit\'s files git ignores here are as old as this checkout\'s las
   // a git worktree has none of them: sync adds them there, and says the main checkout keeps its own
   git(dir, 'worktree', 'add', '-q', '-b', 'wt', path.join(dir, '.claude/worktrees/wt'));
   const wt = path.join(dir, '.claude/worktrees/wt');
+  assert.match(read(wt, 'rulesync.jsonc'), /\r\n/, 'checked out with Windows line endings');
   const w = sync(wt, { skipGenerate: true });
   assert.ok(fs.existsSync(path.join(wt, '.githooks/pre-push')));
+  assert.doesNotMatch(git(wt, 'status', '--porcelain'), /rulesync\.jsonc/, 'nothing to rewrite: no change that is only line ends');
   assert.ok(!w.warnings.some(x => /this is a git worktree/.test(x)), 'the main checkout is at this version already');
   fs.writeFileSync(path.join(dir, '.amk/kit-version'), '0.17.4\n');
   fs.rmSync(path.join(wt, '.githooks'), { recursive: true });
-  // what the first sync changed there, committed (on Windows it rewrites rulesync.jsonc's line ends)
-  git(wt, 'add', '-A');
-  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'sync');
   const older = sync(wt, { skipGenerate: true });
   assert.ok(older.warnings.some(x => /^this is a git worktree, and the kit's files git ignores \(\.githooks\) are each checkout's own: the main checkout \(.+\) keeps its older ones/.test(x)), older.warnings.join('\n'));
   git(dir, 'worktree', 'remove', '--force', wt);
