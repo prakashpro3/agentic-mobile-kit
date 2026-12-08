@@ -22,6 +22,9 @@ repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "main isn't in sync with origin/main. Pull or push first."; exit 1; }
 
+# --- the checks of a push, and new bare and Expo apps (scripts/prepush.sh), before anything is tagged
+sh scripts/prepush.sh --release || { echo "Not released: a check failed (above)."; exit 1; }
+
 # --- bump, commit and tag (creates tag vX.Y.Z)
 tag=$(npm version "$bump" -m "Release %s")
 echo "Tagged $tag"

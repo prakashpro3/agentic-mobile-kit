@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 # never commit npm credentials
 .npmrc
+
+# the apps scripts/prepush.sh replays on: the developer's own, a path a line
+.replay-apps
