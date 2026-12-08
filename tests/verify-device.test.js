@@ -642,11 +642,27 @@ test('verify.sh android --debug: a debug build built and installed only when its
   // the native side changed since: built again
   const changed = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: marks('an older native side'), env: { FAKE_INSTALLED_ID: 'com.example.app' } });
   assert.match(changed.calls, /gradlew assembleXDebug/);
-  // Metro from another folder: its JavaScript isn't this app's
-  const other = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args,
-    prepare: setup('case "$*" in *-t*) echo 4242 ;; *cwd*) echo n/somewhere/else ;; esac') });
-  assert.notStrictEqual(other.status, 0);
-  assert.match(other.out, /android: Metro on port 8081 runs from \/somewhere\/else, not this folder, so the app would show that folder's JavaScript: stop it \(kill 4242\), or check from there/);
+  // Metro serving another folder (someone else's, perhaps): a release build instead, that Metro left alone
+  const elsewhere = setup('case "$*" in *-t*) echo 4242 ;; *cwd*) echo n/somewhere/else ;; esac');
+  const other = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: elsewhere });
+  assert.strictEqual(other.status, 0, other.out);
+  assert.match(other.out, /^verify: --debug: Metro on port 8081 serves another folder \(\/somewhere\/else\), so this check uses a release build, as without --debug$/m);
+  assert.match(other.calls, /gradlew assembleXRelease/);
+  assert.doesNotMatch(other.calls, /assembleXDebug/);
+  assert.ok(fs.existsSync(path.join(other.app, '.amk/evidence/x1/android')), 'the release build\'s evidence');
+  // --installed (your own debug build) can't fall back: it says so
+  const mine = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, prepare: elsewhere, env: { FAKE_INSTALLED_ID: 'com.example.app' },
+    args: ['android', '--flavor', 'x', '--installed', '--spec', 'x1', '--screens', 'phone-portrait'] });
+  assert.notStrictEqual(mine.status, 0);
+  assert.match(mine.out, /android: Metro on port 8081 runs from \/somewhere\/else, not this folder, so the app would show that folder's JavaScript: stop it \(kill 4242\), or check from there/);
+  // a linked node_modules (a worktree's): a release build too
+  const linked = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: log, files, args, prepare: app => {
+    setup()(app);
+    fs.mkdirSync(path.join(app, '../main-deps'), { recursive: true });
+    fs.symlinkSync(path.join(app, '../main-deps'), path.join(app, 'node_modules'));
+  } });
+  assert.match(linked.out, /^verify: --debug: node_modules is a link, which Metro can't serve the app from, so this check uses a release build, as without --debug$/m);
+  assert.match(linked.calls, /gradlew assembleXRelease/);
 });
 
 test('verify.sh shows a flow\'s setup note (a header line "Setup: …", or one ending in "first") before it runs it, once a run', { skip }, () => {

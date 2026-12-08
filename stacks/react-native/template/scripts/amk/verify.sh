@@ -137,7 +137,7 @@ while [ $# -gt 0 ]; do
     --installed) installed=1; no_build=1; shift ;;
     --debug) debug=1; installed=1; no_build=1; shift ;;
     --screens) only=$2; shift 2 ;;
-    --no-build) no_build=1; shift ;;
+    --no-build) no_build=1; asked_no_build=1; shift ;;
     --mock) mock=1; shift ;;
     --related) related=1; shift ;;
     --changed) changed=1; shift ;;
@@ -171,6 +171,19 @@ if [ -n "$scheme_arg" ]; then
 fi
 [ "$large" = 0 ] || apart="${apart:+$apart-}large-text"
 [ "$dark" = 0 ] || apart="${apart:+$apart-}dark"
+# --debug while Metro serves another folder (another app, a git worktree of this one, maybe someone else's session) or
+# node_modules is a link Metro can't serve from: a release build, as without --debug, rather than stopping that Metro
+if [ "$debug" = 1 ]; then
+  why=""
+  [ ! -L node_modules ] || why="node_modules is a link, which Metro can't serve the app from"
+  pid=$(lsof -nP -iTCP:8081 -sTCP:LISTEN -t 2> /dev/null | head -n 1) || pid=
+  from=$([ -z "$pid" ] || lsof -a -p "$pid" -d cwd -Fn 2> /dev/null | sed -n 's/^n//p' | head -n 1) || from=
+  if [ -z "$why" ] && [ -n "$from" ] && [ "$(cd "$from" 2> /dev/null && pwd -P)" != "$(pwd -P)" ]; then why="Metro on port 8081 serves another folder ($from)"; fi
+  if [ -n "$why" ]; then
+    echo "verify: --debug: $why, so this check uses a release build, as without --debug"
+    debug=0 installed=0 no_build=${asked_no_build:-0}
+  fi
+fi
 # a debug build, with its dev overlays: screenshots apart from the release build's
 [ "$installed" = 0 ] || apart="${apart:+$apart-}$([ "$debug" = 1 ] && echo debug || echo installed)"
 # install: one device, a phone
