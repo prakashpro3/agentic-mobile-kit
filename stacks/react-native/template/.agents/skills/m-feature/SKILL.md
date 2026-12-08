@@ -76,6 +76,8 @@ Run `node scripts/amk/specs.js merge <id>`. It applies the ADDED, MODIFIED and R
 
 Then update the `docs/amk/` files the feature made untrue: a new key journey in `product.md` or, for a planned feature there, its rules replaced by one line without the planned mark, a new library or service in `tech.md`, a new folder or shared component in `structure.md`, a new pattern in `conventions.md`. Commit them with the feature too.
 
+Ask whether the client's release note should include this feature (optional); if so, follow `node scripts/amk/client-note.js`.
+
 ## 7. Review and pull request
 
 1. Run `m-review` (or the `m-reviewer` subagent, if your tool has subagents). Fix real problems only; skip style nits.

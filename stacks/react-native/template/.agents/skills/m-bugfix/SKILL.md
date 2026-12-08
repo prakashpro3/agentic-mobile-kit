@@ -17,11 +17,12 @@ Input: $ARGUMENTS (what's wrong, steps to reproduce, error text, screenshots, ta
 3. **Find the root cause before changing code.**
    - Find what should have caught it: what checks the broken requirement (`node scripts/amk/specs.js tests <spec>`). Say why it missed the bug: no scenario for this case, a check that asserts too little, or none at all.
    - Read the full error and stack trace, and trace the data back to where it goes wrong.
-   - List three to five possible causes, most likely first, each with what it predicts ("if X is the cause, then changing Y fixes it"). Show the list to the user, who may know which one it is.
-   - Test them in that order, one change at a time. Tag every log you add while debugging with `[amk-debug]`, and remove them all before committing: `git grep amk-debug` finds them.
+   - List three to five possible causes, most likely first, each with what it predicts ("if X is the cause, then changing Y fixes it"). Show it to the user, who may know which.
+   - Test them in that order, one change at a time. Tag every debugging log with `[amk-debug]` and remove them before committing (`git grep amk-debug` finds them).
    - Fix the cause, not the symptom: no try/catch that hides the error, no special case for the failing input.
 4. **Make the smallest fix.** Don't refactor or touch unrelated code.
 5. **Verify.** The check from step 2 passes now, and stays in the project so the bug can't come back unnoticed. Then follow `.agents/skills/m-test/SKILL.md` for `<the spec its flow is named after> --changed`: the flows reaching what the fix changed; without a spec, `sh scripts/amk/verify.sh quick`, and for a bug on the device `sh scripts/amk/verify.sh ios --changed` and `android`, looking at the screenshots (`--screens tablet-landscape`, say, for the screens the bug is on). Paste the output.
 6. **Two attempts at most.** If two fixes didn't work, stop. Report what you tried, what you learned and what you suspect next.
 7. **Record it.** If this kind of error could come back, add an entry to `docs/amk/known-issues.md` (error, cause, fix, prevention). If the fix changes what the app is meant to do, not just makes it work as specified, update that requirement in `specs/current/<area>.md` in the same format, and run `node scripts/amk/specs.js check`. A case the spec didn't cover becomes a scenario of its requirement there, and the check from step 2 is named after it: the Jest test's title, or a `# Scenario: <name>` block in the bug's flow.
-8. **Commit** on a branch of its own (`fix/<issue number>`, else `fix/<slug>`), with a message naming the cause you confirmed, for whoever debugs it next. Ask before pushing, then open a PR with the evidence; for an issue, its description says `Fixes #<number>`.
+8. Ask whether the client's release note should include the fix (optional); if so, follow `node scripts/amk/client-note.js`.
+9. **Commit** on a branch of its own (`fix/<issue number>`, else `fix/<slug>`), with a message naming the confirmed cause. Ask before pushing, then open a PR with the evidence; for an issue, its description says `Fixes #<number>`.

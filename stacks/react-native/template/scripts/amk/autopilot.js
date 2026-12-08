@@ -148,6 +148,7 @@ function common(notes) {
   return [
     'Only the build\'s own commands run here: the kit\'s scripts, git add, commit, switch and the push of its branch, gh pr, the app\'s test, lint and typecheck scripts, and reading files. Any other command is refused, that command only: the rest still run, so go on with the build\'s own. Run each alone, as the skills write it: a line that adds another command, `$VAR`, `${…}`, `$(…)` or a loop to it is refused whole, and a command\'s own output and exit code are all you need. Only a command the build can\'t do without, refused when run alone as written, is a stop that stays, recorded the same way. After a context compaction, read that handoff again.',
     'A pull request\'s description, or a comment, goes in a file you write first, passed with --body-file: a command line that holds several lines or backticks is refused.',
+    'The client\'s release note (scripts/amk/client-note.js, release-notes/) is the developer\'s to add to: leave it alone.',
     'If .amk/build/STOP appears, finish the task you are on, update the handoff, commit, and end the session.',
     ...(notes ? [`Notes from the developer for this build (.amk/build/notes.md), to follow where they apply:\n${notes}`] : []),
   ];

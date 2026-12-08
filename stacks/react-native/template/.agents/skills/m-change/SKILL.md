@@ -41,6 +41,7 @@ If no requirement changes, as with a pure style change, skip the spec files (ste
 4. For a visible change, write `.maestro/<id>.yaml` (`node scripts/amk/specs.js flow <id>` starts it from `specs/_templates/flow.yaml`): open the changed screen and take a screenshot. Then follow `.agents/skills/m-test/SKILL.md` for `<id> --changed`, which checks it on the devices with the flows of the area it changes and writes the test report. Off a Mac it checks Android only: say that iOS still needs checking on a Mac.
 5. Run `node scripts/amk/specs.js merge <id>` to update the living spec, and change the doc lines from step 3.
 6. Copy `specs/_templates/progress.md` to `specs/<id>/progress.md`, set `Status: done`, and write down the checks and their results.
+7. Ask whether the client's release note should include the change (optional); if so, follow `node scripts/amk/client-note.js`.
 
 If the change turns out bigger than it looked, stop and suggest `m-feature`, carrying over what you found.
 
