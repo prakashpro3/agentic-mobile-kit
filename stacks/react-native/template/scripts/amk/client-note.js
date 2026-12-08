@@ -5,7 +5,7 @@
 //   node scripts/amk/client-note.js                   where this release's note is (made when it isn't there yet), and
 //                                                     what to write in it
 //   node scripts/amk/client-note.js docx [<folder>]   its Word document: release-notes/<folder>/release-note.docx
-// The folder: a version's (release-notes/1.4.0/) while that version has no git tag (it hasn't shipped, so a change goes
+// The folder: a version's (release-notes/1.4.0/) newer than the newest version tag (it hasn't shipped, so a change goes
 // into it), else next/, which m-release renames to the version's. The previous release's document: the newest .docx in
 // an earlier version's folder, else release-notes/template.docx, else a plain look. An earlier release's document, and
 // one changed outside the kit (saved in Word), are never overwritten.
@@ -21,11 +21,15 @@ const MARK = 'agentic-mobile-kit client-note'; // the zip's comment: a document 
 const read = f => { try { return fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n'); } catch { return null; } };
 const isVersion = v => /^\d+(\.\d+){1,3}$/.test(v);
 const byVersion = (a, b) => { const x = a.split('.').map(Number); const y = b.split('.').map(Number); for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
-const versions = () => (fs.existsSync(NOTES) ? fs.readdirSync(NOTES).filter(isVersion).sort(byVersion) : []);
+const versions = () => (fs.existsSync(NOTES) ? fs.readdirSync(NOTES, { withFileTypes: true }).filter(d => d.isDirectory() && isVersion(d.name)).map(d => d.name).sort(byVersion) : []);
 const tagged = v => { try { return Boolean(execFileSync('git', ['tag', '-l', `v${v}`, v], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return false; } };
 
+// a version after the newest tag: one before it shipped, even if nobody tagged it
 function folder() {
-  const open = versions().filter(v => !tagged(v) && fs.existsSync(path.join(NOTES, v, 'client.md'))).pop();
+  let tags = '';
+  try { tags = execFileSync('git', ['tag', '-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch {}
+  const last = tags.split('\n').map(t => t.trim().replace(/^v/, '')).filter(isVersion).sort(byVersion).pop() || '0';
+  const open = versions().filter(v => byVersion(v, last) > 0 && fs.existsSync(path.join(NOTES, v, 'client.md'))).pop();
   return path.join(NOTES, open || 'next');
 }
 

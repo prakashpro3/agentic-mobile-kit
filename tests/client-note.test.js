@@ -32,6 +32,8 @@ test('client-note: a change goes into the note of the release not tagged yet, el
   assert.match(run(dir).stdout, /release 1\.3\.0: release-notes[\\/]1\.3\.0[\\/]client\.md/);
   tag(dir, '1.3.0');
   assert.match(run(dir).stdout, /the next release/);
+  write(dir, 'release-notes/1.2.0/client.md', '# App\n');
+  assert.match(run(dir).stdout, /the next release/, 'an older release nobody tagged');
 
   write(dir, 'release-notes/next/screens/cart.png', png(30, 60, 3, png.solid(30, 60, 3, [200, 10, 10])));
   write(dir, 'release-notes/next/client.md', '<!-- a note -->\nRelease note\n8 December 2026\n\n# Shop\n\n## What\'s new\n\n- **Cart:** totals & taxes.\n\n## What\'s fixed\n\n## Screens\n\n**1. Cart** (Android)\nThe cart.\n![Cart](screens/cart.png)\n');

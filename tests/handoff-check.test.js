@@ -182,6 +182,10 @@ test('handoff check: a change older than the handoff (the developer\'s own local
   git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-am', 'handoff');
   write(dir, '.maestro/ORDERS-1-home.png', 'png');
   assert.strictEqual(hook(dir), 0, 'a stray screenshot');
+  // nor the client's release note, written at the change's end
+  write(dir, 'release-notes/next/client.md', '# App\n');
+  write(dir, 'release-notes/next/screens/01-home.png', 'png');
+  assert.strictEqual(hook(dir), 0, 'the client\'s release note');
 });
 
 test('handoff check: Claude Code\'s worktrees inside the project (.claude/worktrees/) aren\'t this session\'s code', () => {
