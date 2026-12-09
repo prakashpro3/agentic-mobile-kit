@@ -1026,6 +1026,8 @@ function fakeCreator(calls, { fail = false, lock = true, podsFail = false, templ
     if (lock) fs.writeFileSync(path.join(app, 'package-lock.json'), '{}');
     if (template && args.includes('create-expo-app@latest')) {
       fs.writeFileSync(path.join(app, 'app.json'), JSON.stringify({ expo: { name: 'app', orientation: 'portrait', ios: { icon: './icon.png' } } }, null, 2));
+      fs.writeFileSync(path.join(app, 'AGENTS.md'), '# Expo\n\nUse `npx expo install`.\n');
+      fs.writeFileSync(path.join(app, 'CLAUDE.md'), '@AGENTS.md\n');
       fs.writeFileSync(path.join(app, 'tsconfig.json'), JSON.stringify({ extends: 'expo/tsconfig.base', compilerOptions: { strict: true, paths: { '@/*': ['./src/*'] } } }, null, 2));
       fs.writeFileSync(path.join(app, '.gitignore'), '.DS_Store\nexpo-env.d.ts\n');
       fs.mkdirSync(path.dirname(path.join(app, layout)), { recursive: true });
@@ -1127,6 +1129,10 @@ test('init --new: iPad and every orientation, stricter TypeScript and "@/" impor
   assert.deepStrictEqual([expo.orientation, expo.ios], ['default', { icon: './icon.png', supportsTablet: true }]);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf8')).compilerOptions, { strict: true, paths: { '@/*': ['./src/*'] }, ...stricter });
   assert.match(fs.readFileSync(path.join(dir, 'expo-types.d.ts'), 'utf8'), /^\/\/\/ <reference types="expo\/types" \/>$/m, 'type checks pass without expo start');
+  // Expo's notes for AI tools go beside the kit's Expo rules, so AGENTS.md is the kit's alone, within 8 KB
+  assert.ok(!fs.existsSync(path.join(dir, 'AGENTS.md')));
+  assert.match(fs.readFileSync(path.join(dir, 'docs/amk/expo-template.md'), 'utf8'), /^<!-- create-expo-app's AGENTS.md[^\n]*-->\n\n# Expo\n\nUse `npx expo install`\.\n$/);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
   // the root layout exports the error boundary, which sits with the app's other components
   assert.strictEqual(fs.readFileSync(path.join(dir, 'src/components/error-boundary.tsx'), 'utf8'), kitFile('error-boundary.tsx'));
   assert.strictEqual(fs.readFileSync(path.join(dir, 'src/app/_layout.tsx'), 'utf8'),
@@ -1137,7 +1143,7 @@ test('init --new: iPad and every orientation, stricter TypeScript and "@/" impor
   assert.ok(fs.existsSync(path.join(dir, 'components/error-boundary.tsx')));
   assert.match(fs.readFileSync(path.join(dir, 'app/_layout.tsx'), 'utf8'), /^import \{ Stack \} from 'expo-router';\nexport \{ ErrorBoundary \} from '\.\.\/components\/error-boundary';$/m);
   assert.strictEqual(git(dir, 'status', '--porcelain'), '');
-  assert.strictEqual(git(dir, 'log', '--format=%s'), 'Support tablets and landscape; stricter TypeScript with @/ imports; an error boundary; no empty location permission text\nkit');
+  assert.strictEqual(git(dir, 'log', '--format=%s'), 'Expo\'s notes for AI tools in docs/amk/expo-template.md: AGENTS.md is the kit\'s\nSupport tablets and landscape; stricter TypeScript with @/ imports; an error boundary; no empty location permission text\nkit');
 });
 
 test('init --new refuses a folder with files, a folder inside a repository and an unknown type; a failed tool leaves the folder as it was', () => {
