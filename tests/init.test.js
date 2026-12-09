@@ -295,6 +295,8 @@ test('sync keeps the team\'s edits inside AGENTS.md\'s kit section, marks those 
   edit(/^(- Screens: )[^.]*/m, (m, start) => `${start}Android phones only`);
   edit('After 2 failed attempts', 'After 3 failed attempts');
   edit('## Old rules', '## Team rules');
+  // a table row of the kit's, with the team's words added (no placeholder line may take it for its own)
+  edit(/^(\| Check on devices [^\n]*) \|$/m, (m, row) => `${row}; ask before using a phone |`);
   // and the marker line says the version that installed it, as in an app
   edit(/(KIT:START agentic-mobile-kit )[\d.]+/, (m, start) => `${start}0.7.10`);
   const pkg = JSON.parse(read(dir, 'package.json'));
@@ -305,6 +307,8 @@ test('sync keeps the team\'s edits inside AGENTS.md\'s kit section, marks those 
   const agents = read(dir, 'AGENTS.md');
   assert.match(agents, /^- Screens: Android phones only\. Build every screen/m, 'the team\'s edits stay');
   assert.match(agents, /^- After 3 failed attempts/m);
+  assert.match(agents, /^\| Check on devices [^\n]*; ask before using a phone \|$/m, 'an edited table row stays');
+  assert.strictEqual(agents.match(/^\| Typecheck, test \|/gm).length, 1, 'and the row of checks, which is all placeholders, isn\'t copied over it');
   assert.match(agents, /^<<<<<<< your version\n## Team rules\n=======\n## Rules\n>>>>>>> kit /m, 'where the kit changed the line too, both, marked');
   assert.match(agents, /^- Bare React Native 0\.88\.0 /m, 'a new version isn\'t taken for an edit');
   assert.match(agents, new RegExp(`^<!-- KIT:START agentic-mobile-kit ${KIT_VERSION.replace(/\./g, '\\.')} `, 'm'), 'the marker lines are the kit\'s');
