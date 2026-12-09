@@ -396,3 +396,13 @@ test('release-build.sh refuses a store build while the shell switches the mock A
   assert.doesNotMatch(run({ MOCK_API: 'off' }).stderr, /mock API/, 'another value builds as usual');
 });
 
+
+test('Expo: the stand-in Info.plist Expo reads an app without ios/ with (any HTTP allowed) isn\'t the app\'s; the app\'s own setting is', () => {
+  const app = { name: 'Demo', version: '1.0.0' };
+  const standIn = { NSAllowsArbitraryLoads: true, NSExceptionDomains: { localhost: { NSExceptionAllowsInsecureHTTPLoads: true } } };
+  const withAts = ats => ({ ios: { infoPlist: { NSCameraUsageDescription: 'Scans receipts so you can file expenses.', NSAppTransportSecurity: ats } } });
+  assert.doesNotMatch(check(expoApp(app, withAts(standIn))).out, /NSAllowsArbitraryLoads/, 'what prebuild makes allows no HTTP');
+  const own = { ...standIn, NSExceptionDomains: { ...standIn.NSExceptionDomains, 'api.example.com': { NSExceptionAllowsInsecureHTTPLoads: true } } };
+  assert.match(check(expoApp(app, withAts(own))).out, /! app config \(ios\.infoPlist\): NSAllowsArbitraryLoads is true/);
+  assert.match(check(expoApp(app, withAts({ NSAllowsArbitraryLoads: true }))).out, /NSAllowsArbitraryLoads is true/);
+});

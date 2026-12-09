@@ -198,7 +198,11 @@ for (const plistPath of Object.keys(textsByPlist)) {
   const short = Object.entries(texts).filter(([, t]) => t.trim() && t.trim().length < 25 && !PLACEHOLDER.test(t) && !EXPO_DEFAULT.test(t));
   for (const [key, text] of short) warn(`${plistPath}: ${key} is short ("${text.trim()}")`, 'say what the app does with it and why, for each use; App Review rejects vague texts (5.1.1)');
   if (!problems.length && !vague.length && !short.length && !Object.values(texts).some(t => PLACEHOLDER.test(t))) ok(`${plistPath}: permission texts`, `${Object.keys(texts).length} present`);
-  const arbitrary = expo ? (expoPlist.NSAppTransportSecurity || {}).NSAllowsArbitraryLoads === true
+  // Expo reads an app without ios/ with a stand-in Info.plist that allows any HTTP; the project prebuild makes doesn't.
+  // Exactly the stand-in's setting is that, not the app's
+  const ats = expo && expoPlist.NSAppTransportSecurity || {};
+  const standIn = JSON.stringify(ats) === '{"NSAllowsArbitraryLoads":true,"NSExceptionDomains":{"localhost":{"NSExceptionAllowsInsecureHTTPLoads":true}}}';
+  const arbitrary = expo ? ats.NSAllowsArbitraryLoads === true && !standIn
     : /<key>NSAllowsArbitraryLoads<\/key>\s*<true\s*\/>/.test(readNow(plistPath) || '');
   if (arbitrary) {
     warn(`${plistPath}: NSAllowsArbitraryLoads is true (any HTTP allowed)`, 'App Review may ask why; allow only the domains that need it (NSExceptionDomains)');
