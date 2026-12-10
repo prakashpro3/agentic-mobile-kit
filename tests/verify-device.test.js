@@ -49,7 +49,7 @@ esac
   write(dir, 'sdk/emulator/emulator', `#!/bin/sh
 case "$1" in
   -list-avds) for a in ${avds}; do echo "$a"; done ;;
-  -avd) n=$(grep -c '^emulator-56' "$FAKE_STATE"); case " ${tablets} " in *" $2 "*) k=tablet ;; *) k= ;; esac
+  -avd) echo "emulator -avd $2" >> "$FAKE_STATE.calls"; n=$(grep -c '^emulator-56' "$FAKE_STATE"); case " ${tablets} " in *" $2 "*) k=tablet ;; *) k= ;; esac
         echo "emulator-$((5600 + 2 * n)) $2 $k" >> "$FAKE_STATE" ;;
 esac
 `, 0o755);
@@ -127,9 +127,9 @@ test('verify.sh android: an emulator, never a phone plugged in over USB unless n
   assert.strictEqual(chooseDevice({ connected: [phone, 'emulator-5556 P35', 'emulator-5554 amk-test'], avds: 'P35 amk-test', env: { AMK_ANDROID_AVD: 'amk-test' } }),
     'android: checking on emulator-5554', 'the named emulator, not the first device');
   assert.strictEqual(chooseDevice({ connected: [phone, 'emulator-5556 P35'], avds: 'P35 amk-test' }), 'android: checking on emulator-5556', 'a running emulator');
-  assert.strictEqual(chooseDevice({ connected: [phone], avds: 'P35 amk-test' }), 'android: checking on emulator-5600', 'starts one rather than use the phone');
+  assert.strictEqual(chooseDevice({ connected: [phone], avds: 'P35 amk-test' }), 'android: checking on emulator P35, which starts once the build is done', 'one to start rather than the phone');
   assert.strictEqual(chooseDevice({ connected: [phone, 'emulator-5556 P35'], avds: 'P35 amk-test', env: { AMK_ANDROID_AVD: 'amk-test' } }),
-    'android: checking on emulator-5600', 'starts the named one, leaving the other emulator alone');
+    'android: checking on emulator amk-test, which starts once the build is done', 'the named one, leaving the other emulator alone');
   assert.strictEqual(chooseDevice({ connected: [phone] }),
     "android: no emulator found (create one in Android Studio)\n  or check on the phone ZD22, which clears the app's data on it: AMK_ANDROID_DEVICE=ZD22 sh scripts/amk/verify.sh android",
     'no emulator at all: says how to use the phone, and doesn\'t');
@@ -257,7 +257,8 @@ test('verify.sh android: an app that turns and runs on tablets is checked on a p
   assert.match(r.calls, /-s emulator-5554 shell settings put global hide_error_dialogs 1/);
 
   const started = verifyAndroid({ connected: ['emulator-5556 P35'], avds: 'P35 Tab', tablets: 'Tab', rotates: true, build: true, maestro: record });
-  assert.match(started.out, /android: tablets on emulator-5600\n/);
+  assert.match(started.out, /android: tablets on emulator Tab, which starts once the build is done\n[\s\S]*android: starting emulator Tab\n/);
+  assert.ok(started.calls.indexOf('emulator -avd Tab') > started.calls.indexOf('gradlew assemble'), 'started after the build');
   assert.match(started.out, /^android-tablet-landscape: flows 1\/1 passed/m);
 
   // no tablet emulator: says so, and checks the phone both ways
@@ -1224,4 +1225,17 @@ touch "$out/shot.png"; [ -z "$FAIL" ] || exit 1`;
   assert.match(after.out, /^evidence: removed 20261020-150000, 20261020-160000, 20261020-170000, 20261020-180000 from \.amk\/evidence, keeping/m);
   assert.deepStrictEqual(fs.readdirSync(path.join(after.app, '.amk/evidence')).sort(), ['20260901-onboarding', '20261001-vehicle-setup',
     '20261001-vehicle-setup-android', '20261005-sign-in', '20261020-110000', '20261020-120000', '20261020-130000', '20261020-140000', 'run']);
+});
+
+test('verify.sh android: an emulator that isn\'t running starts once the build is done (booting while Gradle builds can starve a 16 GB machine), and the build is for its CPU type, from its settings, also where abiFilters lists all four (issue #19)', { skip }, () => {
+  const r = verifyAndroid({ connected: [], avds: 'P35', build: true, files: {}, prepare: app => {
+    fs.mkdirSync(path.join(app, '../avd/P35.avd'), { recursive: true });
+    fs.writeFileSync(path.join(app, '../avd/P35.avd/config.ini'), 'abi.type=x86_64\nhw.lcd.width=1080\n');
+  } });
+  assert.match(r.out, /^android: checking on emulator P35, which starts once the build is done$/m);
+  const gradle = r.calls.indexOf('gradlew assemble');
+  const boot = r.calls.indexOf('emulator -avd P35');
+  assert.ok(gradle >= 0 && boot > gradle, `the build, then the emulator:\n${r.calls}`);
+  assert.match(r.calls, /gradlew assembleXRelease [^\n]*-PreactNativeArchitectures=x86_64 -Pandroid\.injected\.build\.abi=x86_64/, 'its CPU type, read from its settings');
+  assert.match(r.calls, /-s emulator-5600 install -r/, 'installed once it\'s up');
 });

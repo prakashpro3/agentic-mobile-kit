@@ -499,16 +499,22 @@ metro_up() {
 # --debug: the debug build on device $2 ($1: android or ios), built when its native side changed since the last one
 # (native-hash.js) or there's none, and installed when what's on the device isn't that one: a check after a change to
 # JavaScript only takes no build, as the app loads the latest from Metro. Its ID, from the build, in $debug_id
+# the APKs of a debug or release build ($1) of this flavor, newest first: a build for one device's CPU type (Android
+# Studio's setting, which verify.sh passes) leaves its APK in intermediates/apk/ rather than outputs/apk/
+apks() {
+  list=$(find android/app/build/outputs/apk android/app/build/intermediates/apk -name '*.apk' 2> /dev/null |
+    grep -i -e "/${flavor:+$flavor/}$1/" -e "/${flavor}$1/" || true)
+  [ -z "$list" ] || ls -t $list
+}
 debug_app() {
   if [ -L node_modules ]; then
     echo "$1: node_modules is a link, which Metro can't serve the app from: install this folder's own (rm node_modules, then sh scripts/amk/install-deps.sh)"
     return 1
   fi
   hash=$(node scripts/amk/native-hash.js) || return 1
-  mark="$root/.amk/debug-$1-$(printf %s "$2" | tr -c 'A-Za-z0-9._-' _)"
   built="$root/.amk/debug-build-$1"
   if [ "$1" = android ]; then
-    art=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}debug/*.apk 2> /dev/null | head -n 1 || true)
+    art=$(apks debug | head -n 1)
   else
     art=$(ls -dt ios/DerivedData/Build/Products/Debug-iphonesimulator/*.app 2> /dev/null | head -n 1 || true)
   fi
@@ -516,10 +522,10 @@ debug_app() {
     echo "$1: building a debug build (its native side changed, or there's none yet); after this, a JavaScript change needs none"
     sh scripts/amk/prebuild.sh "$1" > "$evidence/prebuild-$1.log" 2>&1 || { echo "$1: expo prebuild FAILED, see ${evidence#"$root"/}/prebuild-$1.log"; return 1; }
     if [ "$1" = android ]; then
-      if ! (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Debug" --no-daemon -q) > "$evidence/android-debug-build.log" 2>&1; then
+      if ! (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Debug" --no-daemon -q ${abi:+-PreactNativeArchitectures=$abi -Pandroid.injected.build.abi=$abi -Pandroid.injected.testOnly=false}) > "$evidence/android-debug-build.log" 2>&1; then
         echo "android: debug build FAILED, see ${evidence#"$root"/}/android-debug-build.log"; build_errors "$evidence/android-debug-build.log"; return 1
       fi
-      apks=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}debug/*.apk 2> /dev/null || true)
+      apks=$(apks debug)
       art=$(echo "$apks" | grep -e "-${abi:-none}-" | head -n 1)
       [ -n "$art" ] || art=$(echo "$apks" | grep universal | head -n 1)
       [ -n "$art" ] || art=$(echo "$apks" | head -n 1)
@@ -532,6 +538,15 @@ debug_app() {
     [ -n "$art" ] || { echo "$1: the debug build left no app to install"; return 1; }
     echo "$hash" > "$built"
   fi
+  # the device starts now that its build is done, and is up before it's asked what it has
+  if [ "$1" = android ]; then
+    boot_android || return 1
+    set -- "$1" "$device"
+    android_ready "$2" || { echo "android: $2 didn't finish starting (see: adb devices)"; return 1; }
+  else
+    xcrun simctl bootstatus "$2" -b > /dev/null
+  fi
+  mark="$root/.amk/debug-$1-$(printf %s "$2" | tr -c 'A-Za-z0-9._-' _)"
   if [ "$1" = android ]; then
     aapt2="$(ls -d "$sdk"/build-tools/*/ 2> /dev/null | sort -V | tail -n 1)aapt2"
     debug_id=$("$aapt2" dump badging "$art" 2> /dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
@@ -1109,9 +1124,10 @@ ios() {
       [ -n "$tablet" ] || echo "ios: the app runs on iPad, but there's no iPad simulator, so iPads aren't checked (add one in Xcode, or set AMK_IOS_TABLET)"
     fi
     [ -n "$device$tablet" ] || return
+    # simulators boot once the build is done, where the app is installed (simctl bootstatus -b): booting while Xcode
+    # builds can starve a 16 GB machine of memory
     for d in $device $tablet; do
-      if is_real "$d"; then echo "ios: checking on $d, a real device; the flows clear the app's data on it"
-      else xcrun simctl boot "$d" 2> /dev/null || true; fi
+      if is_real "$d"; then echo "ios: checking on $d, a real device; the flows clear the app's data on it"; fi
     done
   else
     # the plan's build step: a build for each real device named too
@@ -1145,6 +1161,7 @@ ios() {
   if [ "$installed" = 1 ]; then
     [ -z "$reals" ] || { echo "ios: --installed and --debug run on simulators, not on a real iPhone or iPad (its flows there need the app's file)"; status=1; return; }
     if [ "$debug" = 1 ]; then debug_app ios "$device" || { status=1; return; }; fi
+    xcrun simctl bootstatus "$device" -b > /dev/null
     metro_ready ios || { status=1; return; }
     if [ "$debug" = 1 ]; then app_id=$debug_id; else app_id=$(installed_id ios "$device") || { status=1; return; }; fi
     tablet=""
@@ -1416,7 +1433,9 @@ take_android() {
   fi
   [ -n "$pick" ] || { claim_wait "android-avd-$first" "$(running_emulator "$first")" "emulator $first" || return 1; pick=$first; }
   taken=$(running_emulator "$pick")
-  [ -n "$taken" ] || taken=$(start_emulator "$pick") || { echo "android: emulator $pick didn't start"; return 1; }
+  # one that isn't running starts once the build is done (boot_android): booting while Gradle builds can starve a
+  # 16 GB machine of memory, and the build needs only its CPU type, which its settings hold
+  [ -n "$taken" ] || taken="avd:$pick"
 }
 # starts the AVD $1 and prints its serial once adb sees it (up to 5 minutes)
 start_emulator() {
@@ -1428,6 +1447,26 @@ start_emulator() {
     sleep 2
   done
   echo "$serial"
+}
+# the CPU type of emulator $1, from its settings, so it needn't run for the build to know it; else this machine's
+avd_abi() {
+  dir=${ANDROID_AVD_HOME:-${ANDROID_USER_HOME:-$HOME/.android}/avd}
+  conf=$(sed -n 's/^path=//p' "$dir/$1.ini" 2> /dev/null | tr -d '\r' | head -n 1)
+  [ -f "$conf/config.ini" ] || conf=$dir/$1.avd
+  a=$(sed -n 's/^abi\.type *= *//p' "$conf/config.ini" 2> /dev/null | tr -d '\r' | head -n 1)
+  [ -n "$a" ] || case $(uname -m) in arm64 | aarch64) a=arm64-v8a ;; *) a=x86_64 ;; esac
+  echo "$a"
+}
+# the emulators this run took that weren't running, started now that the build is done
+boot_android() {
+  for v in device tablet; do
+    eval "d=\${$v}"
+    case $d in avd:*)
+      echo "android: starting emulator ${d#avd:}"
+      s=$(start_emulator "${d#avd:}") || { echo "android: emulator ${d#avd:} didn't start"; return 1; }
+      eval "$v=\$s" ;;
+    esac
+  done
 }
 
 # waits for the Android device $1 to finish starting, for up to 5 minutes
@@ -1490,7 +1529,7 @@ android() {
     case $(uname -m) in arm64 | aarch64) abi=arm64-v8a ;; *) abi=x86_64 ;; esac
   else
     # --no-build: a build to check, before waiting for a device that's in use
-    if [ "$no_build" = 1 ] && [ "$installed" = 0 ] && [ -z "$(ls android/app/build/outputs/apk/${flavor:+$flavor/}release/*.apk 2> /dev/null)" ]; then
+    if [ "$no_build" = 1 ] && [ "$installed" = 0 ] && [ -z "$(apks release)" ]; then
       echo "android: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return
     fi
     # the devices first: the build only needs the CPU type, and emulators boot while Gradle builds.
@@ -1512,6 +1551,7 @@ android() {
       fi
       case $device in
         emulator-*) echo "android: checking on $device" ;;
+        avd:*) echo "android: checking on emulator ${device#avd:}$([ "$no_build" = 1 ] || echo ', which starts once the build is done')" ;;
         *) echo "android: checking on the phone $device; the flows clear the app's data on it" ;;
       esac
     fi
@@ -1523,24 +1563,31 @@ android() {
       case $tablet in
         "") ;;
         emulator-*) echo "android: tablets on $tablet" ;;
+        avd:*) echo "android: tablets on emulator ${tablet#avd:}$([ "$no_build" = 1 ] || echo ', which starts once the build is done')" ;;
         *) echo "android: tablets on $tablet; the flows clear the app's data on it" ;;
       esac
     fi
     [ -n "$device$tablet" ] || return
-    # an emulator that has just started (another one starting too) may not answer for a moment
     first=${device:-$tablet}
-    tries=0
-    until abi=$("$adb" -s "$first" shell getprop ro.product.cpu.abi 2> /dev/null | tr -d '\r') && [ -n "$abi" ]; do
-      tries=$((tries + 1))
-      [ "$tries" -le 30 ] || { echo "android: device $first isn't connected (see: adb devices)"; status=1; return; }
-      sleep 2
-    done
+    case $first in
+      avd:*) abi=$(avd_abi "${first#avd:}") ;;
+      *)
+        # an emulator that has just started (another one starting too) may not answer for a moment
+        tries=0
+        until abi=$("$adb" -s "$first" shell getprop ro.product.cpu.abi 2> /dev/null | tr -d '\r') && [ -n "$abi" ]; do
+          tries=$((tries + 1))
+          [ "$tries" -le 30 ] || { echo "android: device $first isn't connected (see: adb devices)"; status=1; return; }
+          sleep 2
+        done ;;
+    esac
   fi
   # one build of this project at a time; a check without its own build waits for one that's under way
   claim_wait "build-android-$project" "" "the Android build of this project" || { status=1; return; }
   if [ "$no_build" = 0 ]; then
-    # native code for that CPU type only, as run-android --active-arch-only does: much faster than all four
-    set -- -PreactNativeArchitectures="$abi"
+    # native code for that CPU type only, as run-android --active-arch-only does: much faster than all four. Android
+    # Studio's own setting for building for one device holds also in apps that list their CPU types in abiFilters; it
+    # would mark the APK test-only, which adb won't install, so it's said it isn't
+    set -- -PreactNativeArchitectures="$abi" -Pandroid.injected.build.abi="$abi" -Pandroid.injected.testOnly=false
     # signed with the project's debug key, so the check build installs whatever key its real release needs
     if [ -f android/app/debug.keystore ]; then
       keystore=$(cd android/app && { pwd -W 2> /dev/null || pwd; })/debug.keystore # pwd -W: a Windows path in Git Bash
@@ -1566,13 +1613,17 @@ android() {
   unclaim "build-android-$project"
   [ "$build_only" = 0 ] || { echo "android: release build done"; return; }
   if [ "$installed" = 1 ]; then
-    if [ "$debug" = 1 ]; then debug_app android "$device" || { status=1; return; }; fi
+    tablet=""
+    if [ "$debug" = 1 ]; then debug_app android "$device" || { status=1; return; }
+    else
+      boot_android || { status=1; return; }
+      android_ready "$device" || { echo "android: $device didn't finish starting (see: adb devices)"; status=1; return; }
+    fi
     metro_ready android || { status=1; return; }
     if [ "$debug" = 1 ]; then app_id=$debug_id; else app_id=$(installed_id android "$device") || { status=1; return; }; fi
-    tablet=""
   else
     # apps that split APKs by CPU type get one per type: take this device's, else the universal one
-    apks=$(ls android/app/build/outputs/apk/${flavor:+$flavor/}release/*.apk 2> /dev/null || true)
+    apks=$(apks release)
     [ -n "$apks" ] || { echo "android: there's no build to check yet: run sh scripts/amk/verify.sh build first"; status=1; return; }
     apk=$(echo "$apks" | grep -e "-$abi-" | head -n 1)
     [ -n "$apk" ] || apk=$(echo "$apks" | grep universal | head -n 1)
@@ -1582,6 +1633,7 @@ android() {
     app_id=$("$aapt2" dump badging "$apk" 2> /dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
     [ -n "$app_id" ] || app_id=$(sed -n 's/.*applicationId *=\{0,1\} *"\([^"]*\)".*/\1/p' android/app/build.gradle* | head -n 1)
     step android installing
+    boot_android || { status=1; return; }
     if [ -n "$device" ]; then
       android_ready "$device" || { echo "android: $device didn't finish starting (see: adb devices)"; status=1; return; }
       why=$(install_on "$device") || { echo "android: the app didn't install on $device: $why"; status=1; return; }
