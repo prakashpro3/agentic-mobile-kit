@@ -263,7 +263,7 @@ test('branch <id> --worktree: the feature in a folder beside the app, with the s
   // a new feature, its draft not committed yet
   write(dir, 'specs/X-1/requirements.md', '# X-1: draft\n');
   const made = run(dir, 'branch', 'X-1', '--worktree');
-  const wt = path.join(path.dirname(dir), `${path.basename(dir)}-X-1`);
+  const wt = tmpDir.track(path.join(path.dirname(dir), `${path.basename(dir)}-X-1`));
   assert.strictEqual(made.code, 0, made.out);
   assert.strictEqual(g(wt, 'branch', '--show-current'), 'feature/X-1');
   assert.strictEqual(g(dir, 'branch', '--show-current'), 'main', 'this folder stays where it was');
