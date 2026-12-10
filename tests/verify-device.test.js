@@ -344,6 +344,33 @@ test('verify.sh build and --no-build: build once, then check each device without
   assert.match(nothing.out, /android: there's no build to check yet: run sh scripts\/amk\/verify\.sh build first/);
 });
 
+test('verify.sh: a run stopped while copying a linked node_modules leaves nothing that looks whole, and the next run puts the link back (issue #20)', { skip }, () => {
+  const shot = 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
+  const deps = app => {
+    fs.mkdirSync(path.join(app, '../main-deps/react-native'), { recursive: true });
+    fs.writeFileSync(path.join(app, '../main-deps/react-native/package.json'), '{}');
+    fs.appendFileSync(path.join(app, 'android/gradlew'), 'if [ -L ../node_modules ]; then echo "deps: link" >> "$FAKE_STATE.calls"; elif [ -f ../node_modules/react-native/package.json ]; then echo "deps: copy" >> "$FAKE_STATE.calls"; fi\n');
+    fs.mkdirSync(path.join(app, '.amk/put-back'), { recursive: true });
+    fs.writeFileSync(path.join(app, '.amk/put-back/999998'), `m:node_modules=${path.join(app, '../main-deps')}\n`);
+  };
+  // stopped during the copy: the link still there, a part of a copy beside it
+  const during = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: shot, prepare: app => {
+    deps(app);
+    fs.symlinkSync(path.join(app, '../main-deps'), path.join(app, 'node_modules'));
+    fs.mkdirSync(path.join(app, '.amk/node_modules-copy/react'), { recursive: true });
+  } });
+  assert.strictEqual(during.status, 0, during.out);
+  assert.match(during.calls, /deps: copy/, 'a whole copy for the build');
+  assert.ok(fs.lstatSync(path.join(during.app, 'node_modules')).isSymbolicLink(), 'the link again');
+  assert.ok(!fs.existsSync(path.join(during.app, '.amk/node_modules-copy')), 'no part of a copy left');
+  // stopped between taking the link away and putting the copy in its place: no node_modules at all
+  const between = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: shot, prepare: deps });
+  assert.strictEqual(between.status, 0, between.out);
+  assert.match(between.out, /^verify: a run that was stopped left no node_modules: linked to .*main-deps again$/m);
+  assert.match(between.calls, /deps: copy/);
+  assert.ok(fs.lstatSync(path.join(between.app, 'node_modules')).isSymbolicLink(), 'the link put back, then again after the build');
+});
+
 test('verify.sh android: a linked node_modules (a git worktree\'s) is a real folder for the release build and a link again after; a killed run\'s text size is put back first', { skip }, () => {
   const shot = 'touch "$(echo "$@" | sed \'s/.*--test-output-dir \\([^ ]*\\).*/\\1/\')/shot.png"';
   const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: shot, prepare: app => {
@@ -921,7 +948,7 @@ if [ -n "$FAKE_RUNNER_FAIL" ]; then echo "{\"flows\":[{\"error\":\"$FAKE_RUNNER_
   for (const tool of ['ps', 'sleep', 'sips']) write(dir, `bin/${tool}`, '#!/bin/sh\n', 0o755);
   write(dir, 'app/ios/App.xcodeproj/project.pbxproj', `INFOPLIST_FILE = App/Info.plist;\nTARGETED_DEVICE_FAMILY = 1;\n${team ? `DEVELOPMENT_TEAM = ${team};\n` : ''}`);
   write(dir, 'app/ios/App/Info.plist', '<key>UISupportedInterfaceOrientations</key>\n<array>\n<string>UIInterfaceOrientationPortrait</string>\n<string>UIInterfaceOrientationLandscapeLeft</string>\n</array>\n');
-  for (const f of ['Podfile', ...(pods ? ['Pods/Manifest.lock', 'build/generated/.keep'] : []), 'App.xcworkspace/contents.xcworkspacedata']) write(dir, `app/ios/${f}`, '');
+  for (const f of ['Podfile', ...(pods ? ['Podfile.lock', 'Pods/Manifest.lock', 'build/generated/.keep'] : []), 'App.xcworkspace/contents.xcworkspacedata']) write(dir, `app/ios/${f}`, '');
   write(dir, 'bin/pod', '#!/bin/sh\necho "[!] CocoaPods could not find compatible versions"\nexit 1\n', 0o755);
   for (const [f, text] of Object.entries(files)) write(dir, `app/${f}`, text);
   if (prepare) prepare(path.join(dir, 'app'));

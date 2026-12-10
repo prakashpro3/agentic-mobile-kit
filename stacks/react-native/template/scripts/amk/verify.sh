@@ -403,7 +403,8 @@ put_back() {
   for p in $1; do
     d=${p#?:} d=${d%%=*}
     case $p in
-      m:*) [ ! -d "$root/node_modules" ] || [ -L "$root/node_modules" ] || { rm -rf "$root/node_modules" && ln -s "${p#*=}" "$root/node_modules"; } ;;
+      m:*) [ -L "$root/node_modules" ] || { rm -rf "$root/node_modules" && ln -s "${p#*=}" "$root/node_modules"; }
+        rm -rf "$root/.amk/node_modules-copy" ;;
       a:*) "$adb" -s "$d" shell settings put system font_scale "${p#*=}" > /dev/null 2>&1 || true ;;
       i:*) xcrun simctl ui "$d" content_size "${p#*=}" > /dev/null 2>&1 || true ;;
       n:*) "$adb" -s "$d" shell cmd uimode night "${p#*=}" > /dev/null 2>&1 || true ;;
@@ -452,7 +453,9 @@ sdk_dir() {
   echo "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$default_sdk}}"
 }
 # what a run that was stopped (killed) left changed: its device settings go back now; a node_modules it swapped for a
-# copy stays (it may have been installed into since), with the command that puts the link back
+# copy stays (it may have been installed into since), with the command that puts the link back. Stopped before the copy
+# took node_modules' place, it left none: the link goes back. A copy it didn't finish goes
+rm -rf "$root/.amk/node_modules-copy"
 for f in "$root"/.amk/put-back/*; do
   [ -f "$f" ] || continue
   ! kill -0 "${f##*/}" 2> /dev/null || continue
@@ -460,7 +463,8 @@ for f in "$root"/.amk/put-back/*; do
   adb=${adb:-$(sdk_dir)/platform-tools/adb}
   put_back "$(echo "$left" | grep -v '^m:' || true)"
   for p in $(echo "$left" | grep '^m:' || true); do
-    [ -L node_modules ] || echo "verify: a run that was stopped left node_modules a copy of ${p#*=}; to link it again: rm -rf node_modules, then ln -s ${p#*=} node_modules"
+    if [ ! -e node_modules ] && [ ! -L node_modules ]; then ln -s "${p#*=}" node_modules && echo "verify: a run that was stopped left no node_modules: linked to ${p#*=} again"
+    elif [ ! -L node_modules ]; then echo "verify: a run that was stopped left node_modules a copy of ${p#*=}; to link it again: rm -rf node_modules, then ln -s ${p#*=} node_modules"; fi
   done
   rm -f "$f"
 done
@@ -603,10 +607,14 @@ deps_copy() {
   link=$(readlink node_modules)
   case $link in /*) from=$link ;; *) from=$root/$link ;; esac
   echo "verify: node_modules links to $from, which a release build can't use: a copy sharing its disk space, for this run"
-  rm node_modules
-  case $(uname -s) in Darwin) cp -cR "$from" node_modules 2> /dev/null ;; *) cp -al "$from" node_modules 2> /dev/null ;; esac ||
-    { rm -rf node_modules; cp -R "$from" node_modules; } || { rm -rf node_modules; ln -s "$link" node_modules; return 1; }
+  # the link comes back at the end, or with the next run when this one is stopped; the copy takes node_modules' place
+  # only once it's complete, so a stopped copy never leaves a node_modules that looks whole
   keep_back "m:node_modules=$link"
+  tmp="$root/.amk/node_modules-copy"
+  mkdir -p "$root/.amk" && rm -rf "$tmp"
+  case $(uname -s) in Darwin) cp -cR "$from" "$tmp" 2> /dev/null ;; *) cp -al "$from" "$tmp" 2> /dev/null ;; esac ||
+    { rm -rf "$tmp"; cp -R "$from" "$tmp"; } || { rm -rf "$tmp"; return 1; }
+  rm node_modules && mv "$tmp" node_modules
 }
 trap 'text_back; strays; release; drop_temps; [ -z "$tree_flow" ] || rm -f "$tree_flow"; node "$root/scripts/amk/progress.js" end-pid "$me" > /dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM

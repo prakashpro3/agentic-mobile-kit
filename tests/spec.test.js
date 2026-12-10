@@ -274,7 +274,7 @@ test('branch <id> --worktree: the feature in a folder beside the app, with the s
   // (as git writes the folders: their real paths, the long form on Windows, so by their names)
   const base = path.basename(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   assert.match(made.out, new RegExp(`! cp \\S*${base}[\\\\/]\\.env \\S*${base}-X-1[\\\\/]\\.env`), made.out);
-  assert.match(made.out, /Open a session there \(.+\), then: sh scripts\/amk\/install-deps\.sh, sh scripts\/amk\/pod-install\.sh \(for iOS\), and \/m-feature specs\/X-1\/requirements\.md\./);
+  assert.match(made.out, /Open a session there \(.+\), then: sh scripts\/amk\/worktree-setup\.sh \(its node_modules, then the iOS pods\), and \/m-feature specs\/X-1\/requirements\.md\./);
   // a feature built here so far, approved: this folder goes back to main, the branch moves
   g(dir, 'switch', '-q', '-c', 'feature/X-2');
   write(dir, 'specs/X-2/progress.md', '## Log\n- 2026-12-07 10:00: started from main (its PR goes to main)\n');

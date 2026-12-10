@@ -43,11 +43,15 @@ if [ -L node_modules ]; then
   link=$(readlink node_modules)
   case $link in /*) from=$link ;; *) from=$(pwd)/$link ;; esac
   echo "release-build: node_modules links to $from, which a release build can't use: a copy sharing its disk space, for this build"
-  rm node_modules
-  case $(uname -s) in Darwin) cp -cR "$from" node_modules 2> /dev/null ;; *) cp -al "$from" node_modules 2> /dev/null ;; esac ||
-    { rm -rf node_modules; cp -R "$from" node_modules; }
-  trap 'rm -rf node_modules; ln -s "$link" node_modules' EXIT
+  # the link comes back after the build, stopped or not; the copy takes node_modules' place only once it's complete,
+  # so a stopped copy never leaves a node_modules that looks whole
+  trap 'rm -rf .amk/node_modules-copy; [ -L node_modules ] || { rm -rf node_modules; ln -s "$link" node_modules; }' EXIT
   trap 'exit 130' INT TERM
+  mkdir -p .amk && rm -rf .amk/node_modules-copy
+  case $(uname -s) in Darwin) cp -cR "$from" .amk/node_modules-copy 2> /dev/null ;; *) cp -al "$from" .amk/node_modules-copy 2> /dev/null ;; esac ||
+    { rm -rf .amk/node_modules-copy; cp -R "$from" .amk/node_modules-copy; }
+  rm node_modules
+  mv .amk/node_modules-copy node_modules
 fi
 
 # secret VAR "question": read it without echo, unless it's already set
@@ -98,7 +102,7 @@ android)
   ;;
 ios)
   sh scripts/amk/prebuild.sh ios
-  if [ ! -d ios/Pods ] || [ ios/Podfile -nt ios/Pods/Manifest.lock ]; then sh scripts/amk/pod-install.sh; fi
+  sh scripts/amk/worktree-setup.sh pods
   workspace=$(ls -d ios/*.xcworkspace | head -n 1)
   scheme=${target:-${AMK_IOS_SCHEME:-$(basename "$workspace" .xcworkspace)}}
   log="$out/$scheme-ios.log"

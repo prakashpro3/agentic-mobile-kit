@@ -824,7 +824,7 @@ function branchWorktree(id) {
   if (!top || !home) { console.error('Not in a git repository.'); return 1; }
   const dir = path.join(path.dirname(home), `${path.basename(home)}-${id}`);
   const approved = () => Boolean(git('log', '--oneline', '-1', `--grep=docs(spec): ${id} approved`, name));
-  const next = () => `Open a session there (${dir}), then: sh scripts/amk/install-deps.sh, sh scripts/amk/pod-install.sh (for iOS), and ${approved() ? `/m-continue ${id}` : `/m-feature specs/${id}/requirements.md`}.`;
+  const next = () => `Open a session there (${dir}), then: sh scripts/amk/worktree-setup.sh (its node_modules, then the iOS pods), and ${approved() ? `/m-continue ${id}` : `/m-feature specs/${id}/requirements.md`}.`;
   if (fs.existsSync(dir)) { console.log(`${dir} is there already. ${next()}`); return 0; }
   let how;
   if (exists(name)) {

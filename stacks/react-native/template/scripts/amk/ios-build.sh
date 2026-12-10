@@ -9,6 +9,13 @@
 # development profile for it. The project's own signing settings stay as they are.
 set -eu
 config=${CONFIGURATION:-Debug}
+# its own node_modules and pods that match it, which a new git worktree has neither of: said here, not minutes into the
+# build by an error that doesn't name the cause; pods that don't match are installed (worktree-setup.sh pods)
+if [ -L node_modules ]; then
+  echo "ios-build: node_modules is a link ($(readlink node_modules)), which Xcode's JavaScript bundle step can't build from: run sh scripts/amk/worktree-setup.sh (its own copy, sharing the disk space where it can, then the iOS pods)"
+  exit 1
+fi
+sh scripts/amk/worktree-setup.sh pods
 workspace=$(ls -d ios/*.xcworkspace 2>/dev/null | head -n 1)
 [ -n "$workspace" ] || { echo "No ios/*.xcworkspace found. Run sh scripts/amk/pod-install.sh first."; exit 1; }
 scheme=${AMK_IOS_SCHEME:-$(basename "$workspace" .xcworkspace)}

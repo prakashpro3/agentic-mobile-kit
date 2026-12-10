@@ -120,6 +120,7 @@ In an app with language files (JSON under `i18n/`, `locales/`, `translations/` o
 
 - After adding or removing a native dependency: `sh scripts/amk/pod-install.sh`, then rebuild both apps. Restart Metro with `--reset-cache` if the bundle looks stale.
 - Don't hand-edit `project.pbxproj`. Let CocoaPods or Xcode change it.
+- A git worktree (each feature in a folder of its own) starts without `node_modules`, `ios/Pods` or build folders. Before its first build or archive, `sh scripts/amk/worktree-setup.sh`: its own `node_modules` (a copy of the main checkout's when the dependencies are the same, sharing disk space where the disk can), then the pods, in that order. A `node_modules` linked to the main checkout's is fine for lint and tests, but Metro and Xcode can't build the app from it, and pods made while it was a link break the build once it isn't. A pod install there may change `ios/Podfile.lock` and `project.pbxproj` for this machine only: leave those out of commits unless `ios/Podfile` changed.
 - Don't bump the Android Gradle Plugin, Gradle, Kotlin or the iOS deployment target one by one. Upgrade React Native as a whole with the `upgrading-react-native` skill and the React Native Upgrade Helper.
 
 ## Performance and libraries
