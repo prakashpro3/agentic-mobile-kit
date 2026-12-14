@@ -5,10 +5,11 @@
 # files come after its own.
 amk_main=$(amk_git=$(git rev-parse --git-common-dir 2> /dev/null) && cd "$amk_git/.." && pwd -P) || amk_main=
 [ "$amk_main" != "$(pwd -P)" ] || amk_main=
-amk_read=
+amk_read= amk_from=
 for amk_file in .maestro/.env.local .maestro/.env ${amk_main:+"$amk_main/.maestro/.env.local" "$amk_main/.maestro/.env"}; do
   [ -f "$amk_file" ] || continue
   amk_read=1
+  [ -n "$amk_from" ] || case $amk_file in /*) amk_from="the main checkout's ${amk_file#"$amk_main"/}" ;; *) amk_from=$amk_file ;; esac
   while IFS= read -r amk_line || [ -n "$amk_line" ]; do
     amk_line=$(printf %s "$amk_line" | tr -d '\r')
     case $amk_line in MAESTRO_*=*) ;; *) continue ;; esac
@@ -23,6 +24,8 @@ for amk_file in .maestro/.env.local .maestro/.env ${amk_main:+"$amk_main/.maestr
     export "$amk_key=$amk_value"
   done < "$amk_file"
 done
+# a git worktree that has none reads the main checkout's test logins: said, in a run with flows, so nobody copies them
+case ${mode:-all} in ios | android | all) case $amk_from in "the main checkout's"*) echo "verify: test logins: $amk_from" ;; esac ;; esac
 # flows that use ${MAESTRO_…} values (a test login) that neither a file nor the shell (CI's secrets) sets fail at that
 # step: say why first, in a run that has flows (not quick, build, plan or approve)
 case ${mode:-all} in ios | android | all) ;; *) amk_read=1 ;; esac
@@ -30,4 +33,4 @@ if [ -z "$amk_read" ]; then
   amk_unset=$(grep -rhoE '\$\{MAESTRO_[A-Za-z0-9_]+' .maestro 2> /dev/null | sed 's/^..//' | sort -u | while read -r amk_key; do [ -n "$(printenv "$amk_key")" ] || printf '%s ' "$amk_key"; done)
   [ -z "$amk_unset" ] || echo "verify.sh: the flows use ${amk_unset% }, which nothing sets: no .maestro/.env.local here${amk_main:+ or in the main checkout ($amk_main)}, and not in the shell. Steps that need them will fail" >&2
 fi
-unset amk_file amk_line amk_key amk_value amk_main amk_read amk_unset
+unset amk_file amk_line amk_key amk_value amk_main amk_read amk_unset amk_from

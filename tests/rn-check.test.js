@@ -603,3 +603,45 @@ test('rn-check: a key one language file has and its sibling lacks, when the bran
   assert.doesNotMatch(check(dir).out, /no text for/);
 });
 
+
+test('rn-check: flow steps that break for reasons other than the change: a tap at a point with tablet screens, optional scenario steps, fixed dates and days, other apps\' ids (issue #21)', () => {
+  const dir = app(undefined, {
+    'ios/App.xcodeproj/project.pbxproj': 'INFOPLIST_FILE = App/Info.plist;\nTARGETED_DEVICE_FAMILY = "1,2";\n',
+    'ios/App/Info.plist': '<key>UISupportedInterfaceOrientations</key>\n<array>\n<string>UIInterfaceOrientationPortrait</string>\n</array>\n',
+    'scripts/amk/screens.js': fs.readFileSync(path.join(KIT, 'screens.js'), 'utf8'),
+  });
+  write(dir, 'ok-maestro', '#!/bin/sh\necho OK\n');
+  fs.chmodSync(path.join(dir, 'ok-maestro'), 0o755);
+  write(dir, '.maestro/orders.yaml', `appId: \${APP_ID}
+---
+- launchApp
+- tapOn:
+    point: "50%,90%"
+- tapOn:
+    id: "com.google.android.dialer:id/call_button"
+    optional: true
+- tapOn:
+    id: "com.android.permissioncontroller:id/permission_allow_button"
+    optional: true
+# Scenario 1: an order
+- tapOn:
+    id: "order-row"
+    optional: true
+- assertVisible: "2026-12-04"
+- assertVisible: "Dec 4, 2026"
+- assertVisible: "Today"
+- assertVisible: "Order \${output.date}"
+- takeScreenshot: order
+`);
+  const r = spawnSync(process.execPath, ['scripts/amk/rn-check.js'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_BASE: '', AMK_MAESTRO: path.join(dir, 'ok-maestro') } });
+  const out = r.stdout + r.stderr;
+  assert.match(out, /! \.maestro\/orders\.yaml:5 {2}a tap at a point lands elsewhere on the app's other screens \(tablet-portrait\): tap by testID/);
+  assert.match(out, /! \.maestro\/orders\.yaml:7 {2}id com\.google\.android\.dialer:id\/call_button is another app's \(com\.google\.android\.dialer\)/);
+  assert.doesNotMatch(out, /permissioncontroller:id\/permission_allow_button is another app's/, 'the permission prompt');
+  assert.doesNotMatch(out, /orders\.yaml:(8|11) .*optional/, 'setup steps may be optional');
+  assert.match(out, /! \.maestro\/orders\.yaml:15 {2}optional: true on a scenario's tapOn: the flow passes when it can't be done/);
+  assert.match(out, /! \.maestro\/orders\.yaml:16 {2}"2026-12-04" is a fixed date/);
+  assert.match(out, /! \.maestro\/orders\.yaml:17 {2}"Dec 4, 2026" is a fixed date/);
+  assert.match(out, /! \.maestro\/orders\.yaml:18 {2}"Today" depends on the day the flow runs/);
+  assert.doesNotMatch(out, /orders\.yaml:19 /, 'a date the flow works out');
+});

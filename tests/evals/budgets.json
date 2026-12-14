@@ -3,7 +3,7 @@
   "m-change": 650,
   "m-continue": 400,
   "m-explore": 450,
-  "m-feature": 2100,
+  "m-feature": 2130,
   "m-feature/build": 720,
   "m-feature/plan": 1000,
   "m-learn": 550,
@@ -13,5 +13,5 @@
   "m-release": 950,
   "m-report": 400,
   "m-review": 1000,
-  "m-test": 600
+  "m-test": 690
 }

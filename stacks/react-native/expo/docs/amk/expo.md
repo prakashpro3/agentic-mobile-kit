@@ -136,3 +136,29 @@ In an app with language files (JSON under `i18n/`, `locales/`, `translations/` o
 
 - Prefer Expo's own modules (`expo-image`, `expo-file-system`, `expo-secure-store`, …) when one fits.
 - Follow the `react-native-best-practices` skill for lists, re-renders, startup time and bundle size.
+
+## Device tests and their data
+
+Flows run against real data, so they fail for the data as often as for the change. `verify.sh` tells the two apart, and `report.md` sorts what didn't pass by cause:
+- **Failed at a scenario step:** the change's, most likely.
+- **Couldn't set up:** a step before the flow's first `# Scenario` comment, or in a subflow run there, failed. That's the test data, the test account or the device, not the change, and it isn't run again unless the flow has a reset.
+- **Not run (test data):** the team's preflight or the flow's reset failed.
+- **Known:** the base branch fails it at the same step too. `node scripts/amk/flow-cause.js known <flow> "<why from the report>"` lists it in `.maestro/.amk-known-failures`, and checks then report it as known, not as a failure, until the flow changes.
+
+The team's test commands go in `.amk-test` at the project's root, committed, a `<key>: <command>` line each. `verify.sh` runs those and nothing else, so committing them is the team's approval; change it only when the user asks.
+- `env: <command>`: points the app at the test backend and account. `<command> apply` runs before a build, and its first line names the environment (on the build and in the report); `<command> revert` runs at the end.
+- `preflight: <command>`: checks the data the flows assume, once before them: what they need there, and strays they need gone (a row another seed or run left, such as a follow-up the resets didn't make). It exits non-zero when something is off, naming it in its last line, which the run shows, and then no flow runs.
+- `reset <name>: <command>`: a flow's starting state, for a flow whose header says `# Reset: <name>`. It runs right before the flow on each screen (upright, then turned, so a flow that changes data starts from the same data on both) and before its second try. It leaves the data in a known state: it replaces the rows the flow uses (or deletes and makes them again), never only adds, as a reset that appends grows the data every run until a scroll or a count fails. Times it sets ("later today") are worked out when it runs, right before the flow. On a backend other people use too, touch only the test accounts' rows.
+- `device: <command>`: once a run on each device, once it's started: fixtures (`adb push`, `xcrun simctl addmedia`), settings. A device it fails on isn't checked.
+
+Each command gets `APP_ID`, `AMK_PLATFORM`, `AMK_DEVICE`, `AMK_SCREEN`, `AMK_FLOW` and the test logins (`MAESTRO_…`); its output is in the evidence folder's `test-commands.log`.
+
+After a fix to flows only, the same command with `--failed` runs only what failed, and a check whose app is built from the same files as the last check build (only flows, specs, docs or tests changed) checks that build again, without building (`AMK_REBUILD=1` builds anyway).
+
+Each run starts emulators online (Wi-Fi and data on, airplane mode off) and upright, and ends a test call left ringing before each flow. An emulator that's out of storage gets the app removed and installed again. When its snapshot keeps breaking checks, `--cold-boot` starts it without it.
+
+Write flows that don't depend on each other:
+- Assert by `testID` and structure, with ids only this app has: two apps in one repository can share a `testID`.
+- Create what you assert, or name a reset.
+- Write dates relative to now (Maestro's `${…}` JavaScript).
+- Never rely on another flow's leftovers.

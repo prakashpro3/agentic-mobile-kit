@@ -1,8 +1,14 @@
 # `node scripts/amk/specs.js flow <id>` writes .maestro/<id>.yaml from this, with a block for each scenario. verify.sh
 # runs it on iOS and Android and keeps the screenshots as evidence.
 # Tap by testID (give every interactive element one); tapping by text can hit a label instead of the control.
-# A flow that needs something done before it (seed data, a mock server) says so in a header line that starts with
-# "Setup:", such as "# Setup: run node scripts/seed-leads.js": verify.sh shows that line before it runs the flow.
+# A flow that writes data, or needs some there, names its starting state in a header line, "# Reset: <name>": verify.sh
+# runs the team's "reset <name>:" command from .amk-test before it and before its second try (docs/amk/react-native.md,
+# Device tests and their data). Without one, it creates what it asserts and never relies on another flow's leftovers.
+# Something else done before it (a mock server) goes in a "# Setup: <what>" line, which verify.sh shows before the flow.
+# Steps before the first "# Scenario" set up; a step after it checks the change, so it is never optional: true.
+# Assert by testID and structure, not by data a seed made: never a fixed date ("2026-12-04", "Today"), a seeded row's
+# name or another app's ids (the Phone app's change with the system image; in a repository with two apps, an id only
+# this one has). Dates the flow needs, it works out (runScript).
 # Each scenario of specs/<id>/requirements.md gets a "# Scenario <n>: <name>" comment above its steps, an assertion for
 # its THEN and a screenshot: rn-check (in verify.sh quick) checks that, and Maestro's syntax, before any build.
 # A screen that loads data also gets its empty and error states, each a scenario with a screenshot, where a flow can
@@ -21,6 +27,7 @@
 # app's portrait-only screen turned the device. Turn it back after that step with "- setOrientation: ${ORIENTATION}",
 # which verify.sh sets to the screen's (run by hand: maestro test -e ORIENTATION=PORTRAIT <flow>).
 appId: ${APP_ID}  # set by verify.sh
+# (optional, when it writes data: a "# Reset: <name>" line here, the starting state from .amk-test's "reset <name>:")
 # tags: [smoke]  # optional: verify.sh --tags smoke checks only the flows with one of the tags
 ---
 # Start at the screen the scenarios are on: a flow that walks from the first screen through every one before it is

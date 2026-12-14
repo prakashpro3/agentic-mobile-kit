@@ -19,7 +19,7 @@ test('report.js: every screen and part of a run, each flow\'s result and why, it
   write(dir, 'maestro-logs/android-x1-offline/maestro.log', 'not a screen');
   const r = report(dir);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^2 of 3 flows passed on 3 screens: /);
+  assert.match(r.stdout, /^2 of 3 flows passed on 3 screens; 1 failed at a scenario step: /, 'a line from an older kit (no cause) is a scenario step\'s');
   const md = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
   assert.match(md, /^# Device checks: x1$/m);
   assert.match(md, /^\| Screen \| Flows passed \| Screenshots \|\n\|---\|---\|---\|\n\| android \(part 1\) \| 1\/1 \| 1 \|\n\| android \(part 2\) \| 0\/1 ✗ \| 0 \|\n\| ios \| 1\/1 \| 2 \|$/m);
@@ -28,12 +28,37 @@ test('report.js: every screen and part of a run, each flow\'s result and why, it
   assert.doesNotMatch(md, /maestro-logs \|/, 'a folder without .flows isn\'t a screen');
   const junit = fs.readFileSync(path.join(dir, 'junit.xml'), 'utf8');
   assert.match(junit, /^<testsuites name="x1" tests="3" failures="1">$/m);
-  assert.match(junit, /<testcase classname="android \(part 2\)" name="x1-offline"><failure message="at &quot;Assert that id: banner &amp; &lt;list&gt; is visible&quot;: Assertion is false"\/><\/testcase>/);
+  assert.match(junit, /<testcase classname="android \(part 2\)" name="x1-offline"><failure message="failed at a scenario step: at &quot;Assert that id: banner &amp; &lt;list&gt; is visible&quot;: Assertion is false"\/><\/testcase>/);
   // CI's job summary: the table and the failures, without pictures
   const summary = report(dir, '--summary').stdout;
-  assert.match(summary, /^### Device checks: x1\n\n2 of 3 flows passed on 3 screens\n\n\| Screen \|/);
+  assert.match(summary, /^### Device checks: x1\n\n2 of 3 flows passed on 3 screens; 1 failed at a scenario step\n\n\| Screen \|/);
   assert.match(summary, /^- ✗ android \(part 2\): x1-offline, failed at "Assert that id: banner & <list> is visible": Assertion is false$/m);
   assert.doesNotMatch(summary, /<img/);
+});
+
+test('report.js: what didn\'t pass, by cause: a scenario step, setup (data, account or device), not run for its test data, and known on the base branch, which doesn\'t fail the check (issue #21)', () => {
+  const dir = path.join(tmpDir('amk-report-'), 'x2');
+  write(dir, 'android/.flows', [
+    'leads\tfailed\tat "Tap on id: lead-row": Element not found\t\t\t\tscenario',
+    'calls\tfailed\tat "Assert that id: leads-list is visible": Element not found\t\t\t\tsetup',
+    'notes\tblocked\tthe test data check (.amk-test preflight) failed: no leads for the test account\t\t\t\tdata',
+    'team\tfailed\tat "Tap on id: stats": Element not found\t\t\t\tknown',
+    'home\tpassed\t\tandroid/screenshots/home.png\t\t\t',
+  ].join('\n') + '\n');
+  write(dir, '.env-android', 'QA (qa@example.com)\n');
+  const r = report(dir);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^1 of 5 flows passed on 1 screen; 1 failed at a scenario step, 1 couldn't set up \(data, account or device\), 1 not run \(test data\), 1 known on the base branch: /);
+  const md = fs.readFileSync(path.join(dir, 'report.md'), 'utf8');
+  assert.match(md, /^Test environment: QA \(qa@example\.com\)\.$/m);
+  assert.match(md, /^## What didn't pass, by cause\n\n\*\*1 failed at a scenario step:\*\* the change's, most likely/m);
+  assert.match(md, /^- android: notes, the test data check \(\.amk-test preflight\) failed: no leads for the test account$/m);
+  assert.match(md, /^### ○ team \(known on the base branch\)$/m);
+  assert.match(md, /^### ✗ notes \(not run\)\n\nNot run: the test data check/m);
+  const junit = fs.readFileSync(path.join(dir, 'junit.xml'), 'utf8');
+  assert.match(junit, /^<testsuites name="x2" tests="5" failures="3">$/m, 'the known one isn\'t a failure');
+  assert.match(junit, /name="team"><skipped message="known: fails on the base branch too/);
+  assert.match(junit, /name="calls"><failure message="couldn't set up \(data, account or device\): at/);
 });
 
 test('a11y.js: tappable elements without a label or under 48 dp, from the view trees, once per flow; not the system\'s, nor a row a list cuts off', () => {

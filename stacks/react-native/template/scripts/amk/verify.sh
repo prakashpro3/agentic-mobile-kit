@@ -7,7 +7,7 @@
 # Usage: sh scripts/amk/verify.sh [quick|ios|android|all|build|plan|approve] [--spec <ids>] [--flow <file>] [--label <name>]
 #        sh scripts/amk/verify.sh install android|ios [device] [--no-build] [--flavor <name>] [--scheme <name>]
 #                                [--flavor <name>] [--scheme <name>] [--screens <list>] [--no-build] [--related] [--mock]
-#                                [--large-text] [--dark]
+#                                [--large-text] [--dark] [--cold-boot] [--failed]
 #   quick           lint, typecheck, tests
 #   --related       quick: only the Jest tests related to the files this branch changed, for each task while building
 #                   (without it, the whole suite)
@@ -33,6 +33,8 @@
 #                   font scale 2), set once the device is this run's and put back at the end; a real device's is set by
 #                   hand
 #   --dark          dark mode on the simulators and emulators, the same way
+#   --cold-boot     the emulators this run starts start without their snapshot (AMK_COLD_BOOT=1 too), when what it kept
+#                   breaks checks: an app that won't install for space, a stuck dialog
 #   install         the check build (a release build signed with the debug key, no crash report or source map uploads)
 #                   installed on one device, to try by hand: the one named (a serial adb lists, an emulator's name, a
 #                   simulator or iPhone's name or UDID), else the usual one; no flows. --no-build installs the last build
@@ -46,7 +48,11 @@
 #                   (AMK_APP_ID sets it). Its evidence goes in <label>-installed/
 #   --screens <l>   only these of the screens the app supports, comma-separated: phone, tablet, portrait,
 #                   landscape, or one such as tablet-landscape (portrait and landscape include the tablet's)
-#   --no-build      check the last build instead of building again (after `build`), when it has the same API (--mock)
+#   --no-build      check the last build instead of building again (after `build`), when it has the same API (--mock).
+#                   Without it, a check whose app is built from the same files as the last check build (native-hash.js
+#                   app: only flows, specs, docs or tests changed), with the same API and test environment, checks that
+#                   build too, on simulators and emulators: AMK_REBUILD=1 builds anyway
+#   --failed        only the flows that failed or didn't run in this label's last run, after fixing them
 #   --mock          build with the app's mock API on: the variables in .amk-mock (a NAME=value line each) switch it on, the
 #                   way the app reads its other settings. Its evidence goes in <label>-mock/, and its report says so
 #   --part <k/n>    only part k of the flows split in n (every n-th, from the k-th), with its evidence in
@@ -54,7 +60,10 @@
 #                   simulator, or an emulator with the same settings), deleted afterwards. plan prints these
 #   (no flows found: a smoke check that launches the app and takes a screenshot)
 #   A flow that fails runs once more: one that passes then is flaky, which doesn't fail the check but is reported, with
-#   the first try's log and screen kept in maestro-logs/<screen>-<flow>-first-try/
+#   the first try's log and screen kept in maestro-logs/<screen>-<flow>-first-try/. Not one that failed before its first
+#   "# Scenario" comment (it couldn't set up) and has no "# Reset:", or that fails the same way on the base branch: the
+#   report sorts what didn't pass by cause. The team's test commands, in .amk-test: env, preflight, reset <name>, device
+#   (docs/amk/react-native.md, Device tests and their data)
 #   Before a build it stops when the disk has under 5 GB free, or 8 GB before a first iOS build (not in CI), as a build that
 #   runs out halfway wastes the run
 #   Evidence per screen: ios/ and android/ (phone, portrait), then -landscape/, -tablet/ and -tablet-landscape/, each
@@ -97,8 +106,13 @@ for f in .amk/devices "$(git rev-parse --git-common-dir 2> /dev/null || echo .gi
   done < "$f"
 done
 
-mode=${1:-all}
-[ $# -gt 0 ] && shift
+# no arguments: what it does, not a full run on every device someone only wanted the help of
+if [ $# = 0 ]; then
+  awk '/^# Usage:/ { on = 1 } on && !/^#/ { exit } on { sub(/^# ?/, ""); print }' "$0"
+  exit 2
+fi
+mode=$1
+shift
 # install android|ios [device]: the check build, installed on one device, without flows (to try the app by hand)
 install_only=0 device_arg=""
 if [ "$mode" = install ]; then
@@ -122,8 +136,10 @@ part=""
 flavor_arg="" scheme_arg="" scheme_default=${AMK_IOS_SCHEME:-}
 large=0
 dark=0
+cold=${AMK_COLD_BOOT:-0}
 installed=0
 debug=0
+failed=0
 while [ $# -gt 0 ]; do
   case $1 in
     --spec) spec=$2; shift 2 ;;
@@ -134,6 +150,8 @@ while [ $# -gt 0 ]; do
     --scheme) AMK_IOS_SCHEME=$2; export AMK_IOS_SCHEME; scheme_arg=$2; shift 2 ;;
     --large-text) large=1; shift ;;
     --dark) dark=1; shift ;;
+    --cold-boot) cold=1; shift ;;
+    --failed) failed=1; shift ;;
     --installed) installed=1; no_build=1; shift ;;
     --debug) debug=1; installed=1; no_build=1; shift ;;
     --screens) only=$2; shift 2 ;;
@@ -216,6 +234,13 @@ fi
 # runs without a spec or a label (verify.sh quick, mostly) share one folder, so they don't push out a feature's
 evidence="$root/.amk/evidence/${label:-${spec:-no-spec}}"
 mkdir -p "$evidence"
+# --failed: the flows that didn't pass in this label's last run, on any screen (read before this run clears them)
+failed_names=""
+if [ "$failed" = 1 ]; then
+  failed_names=$(find "$evidence" -name .flows -exec awk -F '\t' '$2 == "failed" || $2 == "blocked" { print $1 }' {} + 2> /dev/null | sort -u | tr '\n' ' ')
+  [ -n "$failed_names" ] || { echo "verify: --failed: no flow failed in the last run of ${evidence#"$root"/}"; exit 2; }
+  echo "verify: --failed: $failed_names"
+fi
 # when this run began: screenshots Maestro leaves in .maestro/ after it (a stopped run, a real iPhone's) go to its evidence
 : > "$evidence/.run"
 if [ "$mock" = 1 ]; then : > "$evidence/.mock"; fi
@@ -254,7 +279,18 @@ same_api() {
   echo "$1: the last build has the $last API, and this check is for the $api one: build again, without --no-build"
   return 1
 }
-built_api() { echo "$api" > "$root/.amk/last-build-$1"; }
+built_api() { echo "$api" > "$root/.amk/last-build-$1"; printf '%s\n' "$env_name" > "$root/.amk/last-build-env-$1"; }
+# the test environment a platform's flows run against: this run's, or the one its last build was made for
+# what a check build is made from (native-hash.js app), with its API, environment and kind ($1: the flavor and CPU type,
+# or the scheme): the same as the last one's, with that build still there, means nothing it's built from changed since.
+# Empty outside git, where every check builds
+build_stamp() {
+  h=$(node "$root/scripts/amk/native-hash.js" app 2> /dev/null) ||
+    { ! git rev-parse --git-dir > /dev/null 2>&1 || echo "verify: node scripts/amk/native-hash.js app failed (run it to see why), so this check builds" >&2; return 1; }
+  [ -n "$h" ] && echo "$h $api $(printf %s "$env_name" | cksum | cut -d ' ' -f 1) $1"
+}
+same_build() { [ -z "${AMK_REBUILD:-}" ] && [ -n "$2" ] && [ "$2" = "$(cat "$root/.amk/last-build-stamp-$1" 2> /dev/null)" ]; }
+env_of() { if [ -n "$env_name" ]; then echo "$env_name"; else cat "$root/.amk/last-build-env-$1" 2> /dev/null || true; fi; }
 
 # in a git worktree, a device named for this run alone: the main checkout's .amk/devices keeps it for every run, in its
 # worktrees too (a worktree's own goes with it)
@@ -287,7 +323,11 @@ flow_files() {
       } | sort -u
     else find "$flows_dir" -maxdepth 1 -name '*.yaml' ! -name '.amk-*' 2>/dev/null | sort
     fi
-  } | with_tags | awk -v k="$part_k" -v n="$part_n" '(NR - 1) % n == k - 1'
+  } | with_tags | only_failed | awk -v k="$part_k" -v n="$part_n" '(NR - 1) % n == k - 1'
+}
+only_failed() {
+  if [ "$failed" = 0 ]; then cat; return; fi
+  while IFS= read -r f; do case " $failed_names " in *" $(basename "$f" .yaml) "*) echo "$f" ;; esac; done
 }
 # the flows (a path a line) with one of --tags in their header: tags: [smoke, login], or one tag a line below tags:
 with_tags() {
@@ -394,6 +434,32 @@ sizes_before=""
 gone=""
 # the flows whose setup note this run has shown
 noted=""
+# the team's test commands (.amk-test, a "<key>: <command>" line each, committed: the team approves them there), the only
+# commands verify.sh runs besides its own. env: the test backend and account ("<command> apply" before a build, "revert"
+# at the end); preflight: checks the data the flows assume; reset <name>: a flow's starting state ("# Reset: <name>" in
+# its header); device: sets a device up once it has started
+test_cmd() {
+  [ -f "$root/.amk-test" ] || return 0
+  awk -v k="$1" '{ sub(/\r$/, "") } /^[[:space:]]*(#|$)/ { next } {
+    line = $0; sub(/^[[:space:]]+/, "", line); i = index(line, ":"); if (!i) next
+    key = substr(line, 1, i - 1); sub(/[[:space:]]+$/, "", key); gsub(/[[:space:]]+/, " ", key)
+    if (key == k) { cmd = substr(line, i + 1); sub(/^[[:space:]]+/, "", cmd); print cmd; exit } }' "$root/.amk-test"
+}
+# runs a test command ($2; $1 names it) in the project folder with the app, platform, device, screen and flow it's for
+# ($3 to $6), and the test logins the flows get (MAESTRO_…): its output goes to the evidence's test-commands.log, its
+# first line in $tc_first, its last in $tc_said
+test_run() {
+  tc_out="$evidence/.test-command-$me"
+  printf '== %s %s: %s\n' "$(date '+%H:%M:%S')" "$1" "$2" >> "$evidence/test-commands.log"
+  tc_rc=0
+  (cd "$root" && APP_ID=${app_id:-} AMK_PLATFORM=${3:-} AMK_DEVICE=${4:-} AMK_SCREEN=${5:-} AMK_FLOW=${6:-} sh -c "$2") > "$tc_out" 2>&1 < /dev/null || tc_rc=$?
+  cat "$tc_out" >> "$evidence/test-commands.log"
+  tc_first=$(grep . "$tc_out" | head -n 1 | cut -c1-160) || tc_first=""
+  tc_said=$(grep . "$tc_out" | tail -n 1 | cut -c1-200) || tc_said=""
+  rm -f "$tc_out"
+  return $tc_rc
+}
+env_name=""
 keep_back() {
   sizes_before="$sizes_before $1"
   mkdir -p "$root/.amk/put-back" && echo "$1" >> "$root/.amk/put-back/$me"
@@ -410,6 +476,9 @@ put_back() {
       n:*) "$adb" -s "$d" shell cmd uimode night "${p#*=}" > /dev/null 2>&1 || true ;;
       d:*) xcrun simctl ui "$d" appearance "${p#*=}" > /dev/null 2>&1 || true ;;
       t:*) "$adb" -s "$d" shell settings put system screen_off_timeout "${p#*=}" > /dev/null 2>&1 || true ;;
+      # (the command from .amk-test itself: a put-back is a word, without spaces)
+      e:*) env_cmd=$(test_cmd env); [ -z "$env_cmd" ] || (cd "$root" && sh -c "$env_cmd revert") > /dev/null 2>&1 < /dev/null ||
+        echo "verify: .amk-test's env command didn't revert (\"$env_cmd revert\"): check what it changed" ;;
     esac
   done
 }
@@ -616,7 +685,8 @@ deps_copy() {
     { rm -rf "$tmp"; cp -R "$from" "$tmp"; } || { rm -rf "$tmp"; return 1; }
   rm node_modules && mv "$tmp" node_modules
 }
-trap 'text_back; strays; release; drop_temps; [ -z "$tree_flow" ] || rm -f "$tree_flow"; node "$root/scripts/amk/progress.js" end-pid "$me" > /dev/null 2>&1 || true' EXIT
+flow_pid=""
+trap '[ -z "$flow_pid" ] || kill "$flow_pid" 2> /dev/null; text_back; strays; release; drop_temps; [ -z "$tree_flow" ] || rm -f "$tree_flow"; node "$root/scripts/amk/progress.js" end-pid "$me" > /dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM
 holder() {
   l=$(lock_path "$1")
@@ -712,15 +782,28 @@ run_flow() { # screen device app_id file name orientation
     "$adb" -s "$2" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1 || true
     case $2 in emulator-*)
       "$adb" -s "$2" shell input keyevent KEYCODE_WAKEUP > /dev/null 2>&1 || true
-      "$adb" -s "$2" shell wm dismiss-keyguard > /dev/null 2>&1 || true ;;
+      "$adb" -s "$2" shell wm dismiss-keyguard > /dev/null 2>&1 || true
+      # a test call a flow started (adb emu gsm call, a dialer flow) and didn't end covers every flow after it, and each
+      # try adds one: ended while Android says one rings or is on (its call state 1 or 2), a few stacked at most
+      n=0
+      while [ "$n" -lt 3 ] && "$adb" -s "$2" shell dumpsys telephony.registry 2> /dev/null | grep -q 'mCallState=[12]'; do
+        n=$((n + 1))
+        "$adb" -s "$2" shell input keyevent KEYCODE_ENDCALL > /dev/null 2>&1 || true
+        sleep 1
+      done ;;
     esac
   fi
   # screenshots use relative names: older Maestro saves them in the current folder, then in --test-output-dir, and
   # from 2.7 in the debug output under <flow>/takeScreenshot/, from where they join the screen's evidence
   # ORIENTATION: how this screen turned the device, for a flow to turn it back after another app's portrait-only screen
   # (a call, the camera) turned it
-  (cd "$out" && maestro --device "$2" test --test-output-dir "$out" --debug-output "$debug" --flatten-debug-output \
-    -e APP_ID="$3" -e ORIENTATION="$6" "$target" > "$out/$5.log" 2>&1) || rc=$?
+  # in the background, waited for: sh runs the INT and TERM traps only once a command in front ends, so a run that's
+  # stopped would wait for the flow, and leave Maestro running. The trap ends it
+  (cd "$out" && exec maestro --device "$2" test --test-output-dir "$out" --debug-output "$debug" --flatten-debug-output \
+    -e APP_ID="$3" -e ORIENTATION="$6" "$target") > "$out/$5.log" 2>&1 &
+  flow_pid=$!
+  wait "$flow_pid" || rc=$?
+  flow_pid=""
   find "$debug" -path '*/takeScreenshot/*.png' -exec cp {} "$out/screenshots/" \;
   if [ -n "$tree_flow" ]; then
     rm -f "$tree_flow"
@@ -793,6 +876,13 @@ with_trees() {
       printf "%s- extendedWaitUntil:\n%s    visible:\n%s      id: \"amk-view-tree-%s\"\n%s    timeout: 1\n%s    optional: true\n", ind, ind, ind, name, ind, ind
     }' "$1"
 }
+# a flow that doesn't run, in the screen's results ($1 screen, $2 flow, $3 why, $4 its cause): its data couldn't be set up,
+# or every flow before it failed at the same setup step
+not_run() {
+  echo "  $1: $2 not run: $3"
+  printf '%s\tblocked\t%s\t\t\t\t%s\n' "$2" "$3" "$4" >> "$out/.flows"
+  status=1
+}
 run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to turn it) [again]
   out="$evidence/$1"
   # a part of the flows has a folder of its own in the screen's, as the parts run at the same time: part 1 clears what
@@ -834,6 +924,8 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
   count=$(echo $files | wc -w | tr -d ' ')
   view=${1#"${1%%-*}"}
   case $view in '') view=phone ;; -landscape) view="phone landscape" ;; *) view=$(echo "${view#-}" | tr - ' ') ;; esac
+  # three flows in a row that fail at the same setup step: the rest on this device don't run (they'd fail there too)
+  stop_rest="" setup_step="" setup_run=0
   for f in $files; do
     # a device that went away runs none of its other flows
     case " $gone " in *" $2 "*) echo "  $1: the rest not checked: $2 went away"; status=1; break ;; esac
@@ -847,7 +939,22 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       awk '/^---/ { exit } /^[[:space:]]*#/ { sub(/^[[:space:]]*#[[:space:]]*/, ""); l = tolower($0)
         if (l ~ /^(setup|before)[[:space:]]*:/ || l ~ /[[:space:]]first([.,;:)]|$)/) print }' "$f" 2> /dev/null | head -n 2 | sed "s|^|  $1: $name says: |" ;;
     esac
-    ok=0 why="" shot="" first="" bad=""
+    # its starting state: the team's reset it names ("# Reset: leads" runs .amk-test's "reset leads:"), before it and
+    # before a second try
+    reset=$(awk '/^---/ { exit } { sub(/\r$/, "") } tolower($0) ~ /^[[:space:]]*#[[:space:]]*reset[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$f" 2> /dev/null)
+    reset_cmd=""
+    if [ -n "$reset" ]; then
+      reset_cmd=$(test_cmd "reset $reset")
+      [ -n "$reset_cmd" ] || case " $noted " in *" reset:$reset "*) ;; *) noted="$noted reset:$reset"
+        echo "  $1: $name says Reset: $reset, but .amk-test has no \"reset $reset:\" line, so it runs on the data as it is" ;; esac
+    fi
+    if [ -n "$stop_rest" ]; then not_run "$1" "$name" "$stop_rest" setup; continue; fi
+    if [ "${preflight_state:-}" = failed ]; then not_run "$1" "$name" "$data_why" data; continue; fi
+    if [ -n "$reset_cmd" ] && ! test_run "reset $reset" "$reset_cmd" "${1%%-*}" "$2" "$1" "$name"; then
+      not_run "$1" "$name" "its reset (.amk-test reset $reset) failed: ${tc_said:-exit $tc_rc}" data
+      continue
+    fi
+    ok=0 why="" shot="" first="" bad="" cause="" cstep="" since=""
     # an earlier run's first try, when the flow was flaky then
     [ ! -d "$evidence/maestro-logs/$1-$name-first-try" ] || rm -r "$evidence/maestro-logs/$1-$name-first-try"
     : > "$out/.flow-started"
@@ -895,7 +1002,13 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       echo "  $1: Maestro stopped before flow $name started; running it once more"
       ok=0
       run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
-    elif [ "$ok" != 0 ] && [ -z "$flow" ]; then
+    elif [ "$ok" != 0 ] && [ -z "$flow" ] && case $(node scripts/amk/flow-cause.js "$f" "$(why_failed "$2" "$name" | tr '\t' ' ')" 2> /dev/null | cut -f1) in
+        known) true ;; setup) [ -z "$reset_cmd" ] ;; *) false ;; esac; then
+      # no second try where it'd fail the same way: a failure the base branch has too (.maestro/.amk-known-failures), or
+      # one at a setup step with no reset to set its data up first
+      :
+    elif [ "$ok" != 0 ] && [ -z "$flow" ] && { [ -z "$reset_cmd" ] || test_run "reset $reset" "$reset_cmd" "${1%%-*}" "$2" "$1" "$name" ||
+      { echo "  $1: flow $name failed, and its reset (.amk-test reset $reset) failed before a second try: ${tc_said:-exit $tc_rc}"; false; }; }; then
       # one that failed at one of its steps runs once more, to tell a flaky flow from a failing one (not one flow run with
       # --flow, as while fixing it: a second try there only doubles the wait). The first try's logs and screen stay as
       # the evidence of a flaky one, or of a first failure somewhere else
@@ -926,10 +1039,8 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       fi
     elif is_real "$2"; then
       echo "  $1: flow $name failed, see ${out#"$root"/}/$name.log and maestro-runner's own log ${debug#"$root"/}/maestro-runner.log"
-      status=1
     else
       echo "  $1: flow $name failed, see ${out#"$root"/}/$name.log and Maestro's own log ${debug#"$root"/}/maestro.log"
-      status=1
     fi
     if [ "$ok" != 0 ]; then
       if [ -n "$bad" ]; then why="as it isn't a valid flow: $bad"; else why=$(why_failed "$2" "$name" | tr '\t' ' '); fi
@@ -940,12 +1051,35 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       shot=$(failure_shot "$2")
       [ -z "$why" ] || echo "    failed $why"
       [ -z "$shot" ] || echo "    the screen when it failed: ${shot#"$root"/}"
+      # where it failed: its setup (before its scenarios: the data, the test account or the device), a scenario step
+      # (the change's, most likely), a failure the base branch has too, the device, or the flow itself
+      if [ -n "$bad" ]; then cause=flow
+      elif case " $gone " in *" $2 "*) true ;; *) false ;; esac || { [ "${1%%-*}" = android ] && lost_device "$out/$name.log"; }; then cause=device
+      else
+        c=$(node scripts/amk/flow-cause.js "$f" "$why" 2> /dev/null) || c=""
+        cause=$(printf %s "$c" | cut -f1) cstep=$(printf %s "$c" | cut -f2) since=$(printf %s "$c" | cut -f3)
+        [ -n "$cause" ] || cause=scenario
+      fi
+      case $cause in
+        known) echo "    known: it fails at this step on the base branch too${since:+ (since $since)}, so it isn't this change's (.maestro/.amk-known-failures)" ;;
+        setup) echo "    it couldn't set up: that step is before its scenarios, so it's the data, the test account or the device, not the change"
+          [ -n "$reset_cmd" ] || echo "    (not run again: it'd fail the same way. A \"# Reset: <name>\" line in its header, with the command in .amk-test, sets its data up first)"
+          status=1 ;;
+        *) status=1 ;;
+      esac
     fi
     # for the report: the flow, its result, why it failed, the screenshots it took, the screen when it failed, and a
     # flaky one's first log
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$([ "$ok" != 0 ] && echo failed || { [ -n "$first" ] && echo flaky; } || echo passed)" "$why" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$([ "$ok" != 0 ] && echo failed || { [ -n "$first" ] && echo flaky; } || echo passed)" "$why" \
       "$(find "$out" -name '*.png' -newer "$out/.flow-started" | sed "s|^$evidence/||" | sort | tr '\n' ',' | sed 's/,$//')" \
-      "${shot#"$evidence"/}" "${first:+${first#"$evidence"/}/flow.log}" >> "$out/.flows"
+      "${shot#"$evidence"/}" "${first:+${first#"$evidence"/}/flow.log}" "$cause" >> "$out/.flows"
+    if [ "$ok" != 0 ] && [ "$cause" = setup ]; then
+      if [ "$cstep" = "$setup_step" ]; then setup_run=$((setup_run + 1)); else setup_step=$cstep setup_run=1; fi
+      if [ "$setup_run" -ge 3 ]; then
+        stop_rest="the $setup_run flows before it failed at the same setup step ($setup_step): the device or the test data, not the change"
+        echo "  $1: $setup_run flows in a row failed at the same setup step ($setup_step): the device or the test data, not the change. The rest on $2 don't run"
+      fi
+    else setup_step="" setup_run=0; fi
   done
   # iOS saves a turned screen's screenshots at the device's upright size, with a tag that tells viewers to turn them,
   # and some viewers ignore it: save them turned (through BMP, which keeps no tag), so every viewer shows the screen
@@ -975,11 +1109,17 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
     return
   fi
   shots=$(find "$out" -name '*.png' | wc -l | tr -d ' ')
-  echo "$1: flows $passed/$total passed$([ "$flakies" = 0 ] || echo " ($flakies flaky)"), $shots screenshots in ${out#"$root"/}"
+  causes=$(awk -F '\t' '$2 == "failed" || $2 == "blocked" {
+      c = $2 == "blocked" ? ($7 == "data" ? "not run (test data)" : "not run") : $7 == "setup" ? "couldn\047t set up (data, account or device)" : $7 == "known" ? "known on the base branch" : $7 == "device" ? "lost the device" : $7 == "flow" ? "not a valid flow" : "failed at a scenario step"
+      if (!(c in n)) order[++k] = c; n[c]++ }
+    END { for (i = 1; i <= k; i++) s = s (i > 1 ? ", " : "") n[order[i]] " " order[i]; print s }' "$out/.flows")
+  echo "$1: flows $passed/$total passed$([ "$flakies" = 0 ] || echo " ($flakies flaky)")${causes:+; $causes}, $shots screenshots in ${out#"$root"/}"
   a11y=$(grep -c . "$out/.a11y" 2> /dev/null || true)
   [ "${a11y:-0}" = 0 ] || echo "  $1: $a11y accessibility warning$([ "$a11y" = 1 ] || echo s) on the flows' screens (controls without a label, tap areas under 48 dp): see the report"
   if [ "$shots" = 0 ]; then
-    echo "  $1: no screenshots were saved, so there's no evidence; treating this as a failure"
+    # (a run whose flows didn't run, for the test data or a setup that failed on each, has said why already)
+    awk -F '\t' '$2 != "blocked" { ran = 1 } END { exit !ran }' "$out/.flows" &&
+      echo "  $1: no screenshots were saved, so there's no evidence; treating this as a failure"
     status=1
   elif [ "$wrong" != 0 ]; then
     echo "  $1: $wrong screenshots show the screen $was: the device or the app didn't turn, so this screen isn't checked; treating this as a failure"
@@ -1001,6 +1141,34 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
 check_screens() { # platform phone tablet app_id screens…
   p=$1 phone=$2 tab=$3 id=$4
   shift 4
+  env_of "$p" > "$evidence/.env-$p"
+  # the team's device setup (.amk-test device: fixtures, settings), once a run on each device: a device it fails on
+  # isn't checked
+  dc=$(test_cmd device)
+  if [ -n "$dc" ]; then
+    for d in $phone $tab; do
+      test_run device "$dc" "$p" "$d" && continue
+      echo "$p: the device setup (.amk-test device) failed on $d, so it isn't checked: ${tc_said:-exit $tc_rc}"; status=1
+      [ "$d" != "$phone" ] || phone=""
+      [ "$d" != "$tab" ] || tab=""
+    done
+  fi
+  # the team's check of the data the flows assume (.amk-test preflight), once a run, before the first flows: when it
+  # fails, no flow runs, and the run says it's the test data, not the change
+  if [ -z "${preflight_state:-}" ]; then
+    preflight_state=none
+    pf=$(test_cmd preflight)
+    if [ -n "$pf" ]; then
+      if test_run preflight "$pf" "$p" "${phone:-$tab}"; then
+        preflight_state=ok
+        echo "$p: test data checked (.amk-test preflight)${tc_said:+: $tc_said}"
+      else
+        preflight_state=failed
+        data_why="the test data check (.amk-test preflight) failed: ${tc_said:-exit $tc_rc}"
+        echo "$p: $data_why. No flow runs: set the test data up (or fix the check), then run this again"
+      fi
+    fi
+  fi
   # before 2.6, two Maestro runs clash even on different devices (one port): checks on this machine take turns
   if ! maestro_at_least 2.6.0; then
     claim_wait maestro "" "Maestro (before 2.6 it runs one check at a time on this machine)" || { status=1; return; }
@@ -1152,7 +1320,16 @@ ios() {
   for d in $device $tablet; do is_real "$d" || sims=1; done
   # one build of this project at a time; a check without its own build waits for one that's under way
   claim_wait "build-ios-$project" "" "the iOS build of this project" || { status=1; return; }
-  if [ "$no_build" = 0 ]; then
+  fresh=0 stamp=""
+  if [ "$no_build" = 0 ] && [ -z "$reals" ]; then
+    stamp=$(build_stamp "${AMK_IOS_SCHEME:-}") || stamp=""
+    if same_build ios "$stamp" && [ -n "$(ls -d ios/DerivedData/Build/Products/*-iphonesimulator/*.app 2> /dev/null | head -n 1)" ]; then
+      echo "ios: nothing the app is built from changed since the last check build: checking that one (AMK_REBUILD=1 builds anyway)"
+      fresh=1
+    fi
+  fi
+  if [ "$no_build" = 0 ] && [ "$fresh" = 0 ]; then
+    rm -f "$root/.amk/last-build-stamp-ios"
     deps_copy
     if [ "$sims" = 1 ] && ! CONFIGURATION=Release sh scripts/amk/ios-build.sh > "$evidence/ios-build.log" 2>&1; then
       echo "ios: release build FAILED, see ${evidence#"$root"/}/ios-build.log"; build_errors "$evidence/ios-build.log"; xcode_busy "$evidence/ios-build.log"; status=1; return
@@ -1163,6 +1340,7 @@ ios() {
       fi
     done
     built_api ios
+    [ -z "$stamp" ] || echo "$stamp" > "$root/.amk/last-build-stamp-ios"
   fi
   unclaim "build-ios-$project"
   [ "$build_only" = 0 ] || { echo "ios: release build done"; return; }
@@ -1447,7 +1625,13 @@ take_android() {
 }
 # starts the AVD $1 and prints its serial once adb sees it (up to 5 minutes)
 start_emulator() {
-  nohup "$sdk/emulator/emulator" -avd "$1" -no-snapshot-save -no-boot-anim > /dev/null 2>&1 &
+  # --cold-boot: not from its snapshot, which keeps whatever filled or broke it (an app that won't install for space)
+  set -- "$1" -no-snapshot-save -no-boot-anim
+  [ "$cold" = 0 ] || set -- "$@" -no-snapshot-load
+  # in a process group of its own, so stopping this run (Ctrl-C, or a tool ending what it started) leaves it running:
+  # setsid where there is one (Linux), else job control (macOS's sh)
+  if command -v setsid > /dev/null 2>&1; then setsid nohup "$sdk/emulator/emulator" -avd "$@" > /dev/null 2>&1 &
+  else (set -m; nohup "$sdk/emulator/emulator" -avd "$@" > /dev/null 2>&1 &); fi
   tries=0
   until serial=$(running_emulator "$1") && [ -n "$serial" ]; do
     tries=$((tries + 1))
@@ -1489,19 +1673,28 @@ install_on() {
       echo "android: $1 had the app signed with another key: removing it there (an emulator) and installing again" >&2
       "$adb" -s "$1" uninstall "$app_id" > /dev/null 2>&1 || true
       out=$("$adb" -s "$1" install -r "$apk" 2>&1) && return 0 ;;
+    emulator-*INSUFFICIENT_STORAGE*)
+      echo "android: $1 is out of storage: removing the app and its test app there (an emulator) and installing again" >&2
+      "$adb" -s "$1" uninstall "$app_id" > /dev/null 2>&1 || true
+      "$adb" -s "$1" uninstall "$app_id.test" > /dev/null 2>&1 || true
+      out=$("$adb" -s "$1" install -r "$apk" 2>&1) && return 0
+      out="$out (still out of storage: wipe its data in Android Studio's Device Manager, or check again with --cold-boot)" ;;
   esac
   printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1
   return 1
 }
 android_ready() {
   tries=0
-  until [ "$("$adb" -s "$1" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
+  # started, and its package service answering (an install right after boot_completed can fail on a busy machine)
+  until [ "$("$adb" -s "$1" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] &&
+    "$adb" -s "$1" shell pm path android 2> /dev/null | grep -q package:; do
     tries=$((tries + 1))
     [ "$tries" -le 100 ] || return 1
     sleep 3
   done
 }
 
+android_build() { (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Release" --no-daemon -q "$@") > "$evidence/android-build.log" 2>&1; }
 android() {
   [ "$build_only" = 1 ] || command -v maestro > /dev/null || { echo "android: Maestro isn't installed (https://maestro.dev)"; status=1; return; }
   same_api android || { status=1; return; }
@@ -1591,7 +1784,15 @@ android() {
   fi
   # one build of this project at a time; a check without its own build waits for one that's under way
   claim_wait "build-android-$project" "" "the Android build of this project" || { status=1; return; }
+  fresh=0
   if [ "$no_build" = 0 ]; then
+    stamp=$(build_stamp "$variant $abi") || stamp=""
+    if same_build android "$stamp" && [ -n "$(apks release)" ]; then
+      echo "android: nothing the app is built from changed since the last check build: checking that one (AMK_REBUILD=1 builds anyway)"
+      fresh=1
+    fi
+  fi
+  if [ "$no_build" = 0 ] && [ "$fresh" = 0 ]; then
     # native code for that CPU type only, as run-android --active-arch-only does: much faster than all four. Android
     # Studio's own setting for building for one device holds also in apps that list their CPU types in abiFilters; it
     # would mark the APK test-only, which adb won't install, so it's said it isn't
@@ -1613,10 +1814,21 @@ android() {
       rm -rf android/app/build/generated/assets/createBundle* android/app/build/generated/res/createBundle*
     fi
     deps_copy
-    if ! (cd android && SENTRY_DISABLE_AUTO_UPLOAD=true ./gradlew "assemble${variant}Release" --no-daemon -q "$@") > "$evidence/android-build.log" 2>&1; then
+    rm -f "$root/.amk/last-build-stamp-android"
+    ok=1
+    android_build "$@" || ok=0
+    # files an earlier build left behind fail it with "Duplicate resources" until a clean
+    if [ "$ok" = 0 ] && grep -q 'Duplicate resources' "$evidence/android-build.log"; then
+      echo "android: the build failed on files an earlier build left (Duplicate resources): cleaning it and building again"
+      (cd android && ./gradlew clean --no-daemon -q) > "$evidence/android-clean.log" 2>&1 || true
+      ok=1
+      android_build "$@" || ok=0
+    fi
+    if [ "$ok" = 0 ]; then
       echo "android: release build FAILED, see ${evidence#"$root"/}/android-build.log"; build_errors "$evidence/android-build.log"; status=1; return
     fi
     built_api android
+    [ -z "$stamp" ] || echo "$stamp" > "$root/.amk/last-build-stamp-android"
   fi
   unclaim "build-android-$project"
   [ "$build_only" = 0 ] || { echo "android: release build done"; return; }
@@ -1670,6 +1882,9 @@ android() {
       was=$("$adb" -s "$d" shell settings get system screen_off_timeout 2> /dev/null | tr -d '\r')
       case $was in '' | *[!0-9]*) ;; *) keep_back "t:$d=$was" ;; esac
       "$adb" -s "$d" shell settings put system screen_off_timeout 1800000 > /dev/null 2>&1 || true
+      # online (a new emulator can start with Wi-Fi off, a stopped flow can leave airplane mode on), and upright: a run
+      # stopped during a landscape check leaves it turned, and every flow after would start turned
+      "$adb" -s "$d" shell 'cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; settings put system user_rotation 0' > /dev/null 2>&1 || true
       large_text emulator "$d"; dark_mode emulator "$d" ;;
     *) large_text real "$d"; dark_mode real "$d" ;;
     esac
@@ -1820,6 +2035,23 @@ case $mode in ios | android | all | build)
   fi ;;
 esac
 
+# the test backend and account the team's env command points the app at (.amk-test): before a build, or a debug or
+# installed check (their JavaScript is the folder's as it is), put back at the end of the run, or by the next run when
+# this one is stopped. Its first line names it, on the build and in the report
+case $mode in ios | android | all | build)
+  env_cmd=$(test_cmd env)
+  if [ -n "$env_cmd" ] && { [ "$no_build" = 0 ] || [ "$installed" = 1 ]; }; then
+    keep_back e:env
+    if test_run env "$env_cmd apply"; then
+      env_name="${tc_first:-as set by the env command of .amk-test}"
+      echo "verify: test environment: $env_name"
+    else
+      echo "verify: .amk-test's env command failed (\"$env_cmd apply\"): ${tc_said:-exit $tc_rc}. Its output: ${evidence#"$root"/}/test-commands.log"
+      exit 1
+    fi
+  fi ;;
+esac
+
 case $mode in
   quick) quick; finish quick ;;
   ios) ios; finish ios ;;
@@ -1837,6 +2069,9 @@ case $mode in
   ios | android | all) [ -z "$(find "$evidence" -name .flows 2> /dev/null | head -n 1)" ] || node scripts/amk/shots.js compare "$evidence" || true
     if [ -n "$(find "$evidence" -name .flows 2> /dev/null | head -n 1)" ] && node scripts/amk/report.js "$evidence" > /dev/null 2>&1; then
       echo "Report: ${evidence#"$root"/}/report.md (each flow's result, why one failed, and its screenshots)"
+    fi
+    if [ "$failed" = 0 ] && find "$evidence" -name .flows -exec cat {} + 2> /dev/null | awk -F '\t' '$2 == "failed" { f = 1 } END { exit !f }'; then
+      echo "After a fix to flows only: the same command with --failed runs those again, without a build when nothing the app is built from changed"
     fi ;;
 esac
 echo "Evidence: ${evidence#"$root"/}/ (open the screenshots: a tool saying 'passed' isn't proof)"

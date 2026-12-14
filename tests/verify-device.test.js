@@ -32,8 +32,13 @@ case "$1" in
       fi
       # FAKE_INCOMPATIBLE: the app there is signed with another key, until it's uninstalled
       case "$1" in
-        install) if [ -n "$FAKE_INCOMPATIBLE" ] && [ ! -f "$FAKE_STATE.uninstalled-$s" ]; then echo "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.example.app signatures do not match newer version; ignoring!]"; exit 1; fi ;;
+        install) if [ -n "$FAKE_INCOMPATIBLE" ] && [ ! -f "$FAKE_STATE.uninstalled-$s" ]; then echo "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.example.app signatures do not match newer version; ignoring!]"; exit 1; fi
+                 # FAKE_FULL: out of storage until the app is removed there; "always": whatever is removed
+                 if [ -n "$FAKE_FULL" ] && { [ "$FAKE_FULL" = always ] || [ ! -f "$FAKE_STATE.uninstalled-$s" ]; }; then echo "Performing Streamed Install"; echo "adb: failed to install app.apk: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE: Failed to override installation location]"; exit 1; fi ;;
         uninstall) touch "$FAKE_STATE.uninstalled-$s" ;;
+        # FAKE_CALL: a test call ringing on the emulator, until the end-call key
+        shell) if [ "$2 $3" = "dumpsys telephony.registry" ]; then if [ -n "$FAKE_CALL" ] && [ ! -f "$FAKE_STATE.call-ended" ]; then echo "    mCallState=1"; else echo "    mCallState=0"; fi; fi
+               [ "$2 $3 $4" != "input keyevent KEYCODE_ENDCALL" ] || touch "$FAKE_STATE.call-ended" ;;
       esac
       case "$1 $2 $3" in
         "shell settings get") echo 1.15 ;;
@@ -41,15 +46,15 @@ case "$1" in
         "emu kill ") awk -v s="$s" '$1 != s' "$FAKE_STATE" > "$FAKE_STATE.left" && mv "$FAKE_STATE.left" "$FAKE_STATE" ;;
         "shell getprop sys.boot_completed") echo 1 ;;
         "shell getprop ro.product.cpu.abi") echo arm64-v8a ;;
-        # FAKE_INSTALLED_ID: the app installed there (--installed)
-        "shell pm path") [ "$4" != "\${FAKE_INSTALLED_ID:-}" ] || echo "package:/data/app/$4/base.apk" ;;
+        # the package service answers once the device has started (android), and FAKE_INSTALLED_ID: the app installed there (--installed)
+        "shell pm path") if [ "$4" = android ]; then echo package:/system/framework/framework-res.apk; elif [ "$4" = "\${FAKE_INSTALLED_ID:-}" ]; then echo "package:/data/app/$4/base.apk"; fi ;;
       esac ;;
 esac
 `, 0o755);
   write(dir, 'sdk/emulator/emulator', `#!/bin/sh
 case "$1" in
   -list-avds) for a in ${avds}; do echo "$a"; done ;;
-  -avd) echo "emulator -avd $2" >> "$FAKE_STATE.calls"; n=$(grep -c '^emulator-56' "$FAKE_STATE"); case " ${tablets} " in *" $2 "*) k=tablet ;; *) k= ;; esac
+  -avd) echo "emulator $*" >> "$FAKE_STATE.calls"; n=$(grep -c '^emulator-56' "$FAKE_STATE"); case " ${tablets} " in *" $2 "*) k=tablet ;; *) k= ;; esac
         echo "emulator-$((5600 + 2 * n)) $2 $k" >> "$FAKE_STATE" ;;
 esac
 `, 0o755);
@@ -61,6 +66,8 @@ esac
   const project = spawnSync('sh', ['-c', 'printf %s "$(pwd)" | cksum | cut -d " " -f 1'], { cwd: path.join(dir, 'app') }).stdout.toString().trim();
   for (const [key, owner] of Object.entries(held)) write(dir, `locks/${key.replace('{project}', project)}/owner`, `${owner.join('\n')}\n`);
   write(dir, 'bin/ps', `#!/bin/sh\nprintf '%s\\n' "${ps}"\n`, 0o755);
+  // nothing on Metro's port, whatever runs on this machine (a test that needs Metro says so)
+  write(dir, 'bin/lsof', '#!/bin/sh\n', 0o755);
   // waits that matter only on real devices take no time
   if (sleepless) write(dir, 'bin/sleep', '#!/bin/sh\n', 0o755);
   if (rotates) {
@@ -74,11 +81,13 @@ esac
     write(dir, 'app/android/app/build.gradle', 'android { defaultConfig { applicationId "com.example.app" } }\n');
   }
   if (git) spawnSync('sh', ['-c', 'git init -q && git add -A'], { cwd: path.join(dir, 'app') });
-  if (prepare) prepare(path.join(dir, 'app'));
-  const r = spawnSync('sh', ['scripts/amk/verify.sh', ...args], {
+  // a run of verify.sh in this app, with the stand-ins: prepare gets it too, for a check before the one tested
+  const run = runArgs => spawnSync('sh', ['scripts/amk/verify.sh', ...runArgs], {
     cwd: path.join(dir, 'app'), encoding: 'utf8',
     env: { ...process.env, FAKE_STATE: path.join(dir, 'state'), ANDROID_HOME: path.join(dir, 'sdk'), ANDROID_SDK_ROOT: path.join(dir, 'sdk'), ANDROID_AVD_HOME: path.join(dir, 'avd'), AMK_LOCK_DIR: path.join(dir, 'locks'), PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}`, AMK_ANDROID_DEVICE: '', AMK_ANDROID_AVD: '', AMK_DISK_GB: '50', ...env },
   });
+  if (prepare) prepare(path.join(dir, 'app'), run);
+  const r = run(args);
   const readIf = f => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : '');
   const locks = fs.existsSync(path.join(dir, 'locks')) ? fs.readdirSync(path.join(dir, 'locks')) : [];
   return { out: r.stdout + r.stderr, calls: readIf('state.calls'), maestro: readIf('state.maestro'), locks, status: r.status, app: path.join(dir, 'app') };
@@ -217,7 +226,7 @@ echo "Disable airplane mode... COMPLETED"; echo ""; echo "Assertion is false: id
   assert.match(failing.out, /^Report: \.amk\/evidence\/run\/report\.md \(each flow's result, why one failed, and its screenshots\)$/m);
   const report = fs.readFileSync(path.join(failing.app, '.amk/evidence/run/report.md'), 'utf8');
   assert.match(report, /^### ✗ smoke\n\nFailed at "Assert that id: x is visible": Assertion is false: id: x is visible\. Log: \[android\/smoke\.log\]\(android\/smoke\.log\) · \[the screen when it failed\]\(maestro-logs\/android-smoke\/smoke\/screenshots\/step-005-assertVisible\.png\)$/m);
-  assert.match(fs.readFileSync(path.join(failing.app, '.amk/evidence/run/junit.xml'), 'utf8'), /<testcase classname="android" name="smoke"><failure message="at &quot;Assert that id: x is visible&quot;: Assertion is false: id: x is visible"\/><\/testcase>/);
+  assert.match(fs.readFileSync(path.join(failing.app, '.amk/evidence/run/junit.xml'), 'utf8'), /<testcase classname="android" name="smoke"><failure message="failed at a scenario step: at &quot;Assert that id: x is visible&quot;: Assertion is false: id: x is visible"\/><\/testcase>/);
   // a flow that passed: its screenshots in the report
   assert.match(fs.readFileSync(path.join(twice.app, '.amk/evidence/run/report.md'), 'utf8'), /^### ✓ smoke\n\n<img src="android\/shot\.png" width="180" alt="shot" title="shot">$/m);
 });
@@ -945,7 +954,7 @@ cp "$out/assets/flow-000/cmd-003-shot.png" "$(dirname "$flow")/shot.png"
 if [ -n "$FAKE_RUNNER_FAIL" ]; then echo "{\"flows\":[{\"error\":\"$FAKE_RUNNER_FAIL\"}]}" > "$out/report.json"; exit 1; fi
 `, 0o755);
   write(dir, 'bin/maestro', '#!/bin/sh\necho 2.11.0\n', 0o755);
-  for (const tool of ['ps', 'sleep', 'sips']) write(dir, `bin/${tool}`, '#!/bin/sh\n', 0o755);
+  for (const tool of ['ps', 'sleep', 'sips', 'lsof']) write(dir, `bin/${tool}`, '#!/bin/sh\n', 0o755);
   write(dir, 'app/ios/App.xcodeproj/project.pbxproj', `INFOPLIST_FILE = App/Info.plist;\nTARGETED_DEVICE_FAMILY = 1;\n${team ? `DEVELOPMENT_TEAM = ${team};\n` : ''}`);
   write(dir, 'app/ios/App/Info.plist', '<key>UISupportedInterfaceOrientations</key>\n<array>\n<string>UIInterfaceOrientationPortrait</string>\n<string>UIInterfaceOrientationLandscapeLeft</string>\n</array>\n');
   for (const f of ['Podfile', ...(pods ? ['Podfile.lock', 'Pods/Manifest.lock', 'build/generated/.keep'] : []), 'App.xcworkspace/contents.xcworkspacedata']) write(dir, `app/ios/${f}`, '');
@@ -1265,4 +1274,164 @@ test('verify.sh android: an emulator that isn\'t running starts once the build i
   assert.ok(gradle >= 0 && boot > gradle, `the build, then the emulator:\n${r.calls}`);
   assert.match(r.calls, /gradlew assembleXRelease [^\n]*-PreactNativeArchitectures=x86_64 -Pandroid\.injected\.build\.abi=x86_64/, 'its CPU type, read from its settings');
   assert.match(r.calls, /-s emulator-5600 install -r/, 'installed once it\'s up');
+});
+
+// issue #21: the team's test commands (.amk-test), and what didn't pass by cause
+const teamCommands = {
+  '.amk-test': '# the team\'s test commands\nenv: sh scripts/env.sh\npreflight: sh scripts/check.sh\nreset leads: sh scripts/reset.sh leads\n',
+  'scripts/env.sh': 'echo "env $1 $AMK_PLATFORM" >> "$FAKE_STATE.calls"\n[ "$1" != apply ] || echo "QA (qa@example.com)"\n',
+  'scripts/check.sh': 'echo "preflight $AMK_PLATFORM $AMK_DEVICE" >> "$FAKE_STATE.calls"\n[ -z "$FAKE_NO_DATA" ] || { echo "no leads for the test account"; exit 1; }\necho "12 leads"\n',
+  'scripts/reset.sh': 'echo "reset $1 $AMK_FLOW $AMK_SCREEN $AMK_DEVICE" >> "$FAKE_STATE.calls"\n[ -z "$FAKE_RESET_FAILS" ] || { echo "the backend said 500"; exit 1; }\n',
+};
+const flowWith = (marker, reset = '') => `appId: \${APP_ID}\n${reset ? `# Reset: ${reset}\n` : ''}# FAKE: ${marker}\n---\n- launchApp\n- assertVisible:\n    id: "leads-list"\n# Scenario 1: open a lead\n- tapOn:\n    id: "lead-row"\n- takeScreenshot: shot\n`;
+const byMarker = String.raw`for last; do :; done
+if grep -q 'FAKE: setup' "$last"; then echo "  Assert that id: leads-list is visible... FAILED"; echo ""; echo "Element not found: id: leads-list"; exit 1; fi
+if grep -q 'FAKE: once' "$last" && [ ! -f "$FAKE_STATE.tried" ]; then touch "$FAKE_STATE.tried"; echo "  Tap on id: lead-row... FAILED"; echo ""; echo "Element not found: id: lead-row"; exit 1; fi
+if grep -q 'FAKE: known' "$last"; then echo "  Tap on id: lead-row... FAILED"; echo ""; echo "Element not found: id: lead-row"; exit 1; fi
+` + record;
+const portrait = ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'];
+
+test('verify.sh: the team\'s test commands (.amk-test): the test environment around the run and on the build, the data checked before the flows, a flow\'s reset before it; a failed check runs no flow (issue #21)', { skip }, () => {
+  const files = { ...teamCommands, '.maestro/leads.yaml': flowWith('passes', 'leads'), '.maestro/home.yaml': flowWith('passes') };
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, files, args: portrait });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.out, /^verify: test environment: QA \(qa@example\.com\)$/m);
+  assert.match(r.out, /^android: test data checked \(\.amk-test preflight\): 12 leads$/m);
+  const at = s => r.calls.indexOf(s);
+  assert.ok(at('env apply') >= 0 && at('env apply') < at('gradlew assemble') && at('gradlew assemble') < at('preflight android emulator-5556')
+    && at('preflight android emulator-5556') < at('reset leads leads android emulator-5556') && at('reset leads leads android emulator-5556') < at('env revert'), r.calls);
+  assert.strictEqual((r.calls.match(/^reset /gm) || []).length, 1, 'only the flow that names it');
+  assert.strictEqual(fs.readFileSync(path.join(r.app, '.amk/last-build-env-android'), 'utf8'), 'QA (qa@example.com)\n', 'on the build');
+  assert.match(fs.readFileSync(path.join(r.app, '.amk/evidence/run/report.md'), 'utf8'), /^Test environment: QA \(qa@example\.com\)\.$/m);
+  assert.match(fs.readFileSync(path.join(r.app, '.amk/evidence/run/test-commands.log'), 'utf8'), /^== \d\d:\d\d:\d\d preflight: sh scripts\/check\.sh\npreflight android emulator-5556\n|12 leads/m);
+  // the data isn't there: no flow runs, and the run says it's the test data (a check of the last build: no env applied)
+  const none = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, files, args: [...portrait, '--no-build'], env: { FAKE_NO_DATA: '1' },
+    prepare: app => { fs.mkdirSync(path.join(app, '.amk'), { recursive: true }); fs.writeFileSync(path.join(app, '.amk/last-build-env-android'), 'QA (qa@example.com)\n'); } });
+  assert.notStrictEqual(none.status, 0);
+  assert.match(none.out, /^android: the test data check \(\.amk-test preflight\) failed: no leads for the test account\. No flow runs/m);
+  assert.strictEqual(none.maestro, '', 'no flow ran');
+  assert.doesNotMatch(none.calls, /^env /m, 'a check of the last build applies no environment');
+  const md = fs.readFileSync(path.join(none.app, '.amk/evidence/run/report.md'), 'utf8');
+  assert.match(md, /2 not run \(test data\)/);
+  assert.match(md, /^Test environment: QA \(qa@example\.com\)\.$/m, 'the build\'s');
+  // a reset that fails: its flow doesn't run, the others do
+  const broken = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, files, args: [...portrait, '--no-build'], env: { FAKE_RESET_FAILS: '1' } });
+  assert.match(broken.out, /^ {2}android: leads not run: its reset \(\.amk-test reset leads\) failed: the backend said 500$/m);
+  assert.match(broken.out, /^android: flows 1\/2 passed; 1 not run \(test data\)/m);
+});
+
+test('verify.sh: a flow that fails at a setup step isn\'t run again without a reset, three in a row stop the rest, a reset runs before a second try, and a failure known on the base branch doesn\'t fail the check (issue #21)', { skip }, () => {
+  const setup = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, args: portrait,
+    files: { '.maestro/a.yaml': flowWith('setup'), '.maestro/b.yaml': flowWith('setup'), '.maestro/c.yaml': flowWith('setup'), '.maestro/d.yaml': flowWith('setup') } });
+  assert.notStrictEqual(setup.status, 0);
+  assert.doesNotMatch(setup.out, /running it once more/, 'it would fail the same way');
+  assert.match(setup.out, /it couldn't set up: that step is before its scenarios, so it's the data, the test account or the device, not the change/);
+  assert.match(setup.out, /^ {2}android: 3 flows in a row failed at the same setup step \(Assert that id: leads-list is visible\): the device or the test data, not the change\. The rest on emulator-5556 don't run$/m);
+  assert.match(setup.out, /^ {2}android: d not run: the 3 flows before it failed at the same setup step/m);
+  assert.strictEqual((setup.out.match(/flow [a-d] failed, see/g) || []).length, 3, 'the fourth never ran');
+  assert.match(setup.out, /^android: flows 0\/4 passed; 3 couldn't set up \(data, account or device\), 1 not run, /m);
+  // with a reset: set up again, then a second try
+  const again = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, args: portrait,
+    files: { ...teamCommands, '.maestro/leads.yaml': flowWith('once', 'leads') } });
+  assert.strictEqual(again.status, 0, again.out);
+  assert.strictEqual((again.calls.match(/^reset leads leads /gm) || []).length, 2, 'before it, and before its second try');
+  // known: the base branch fails it at this step too
+  const known = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: byMarker, args: portrait, files: { '.maestro/team.yaml': flowWith('known'), '.maestro/home.yaml': flowWith('passes') },
+    prepare: app => spawnSync(process.execPath, ['scripts/amk/flow-cause.js', 'known', '.maestro/team.yaml', 'at "Tap on id: lead-row": Element not found: id: lead-row'], { cwd: app }) });
+  assert.strictEqual(known.status, 0, known.out);
+  assert.match(known.out, /known: it fails at this step on the base branch too \(since \d{4}-\d\d-\d\d\), so it isn't this change's/);
+  assert.doesNotMatch(known.out, /running it once more/);
+  assert.match(known.out, /^android: flows 1\/2 passed; 1 known on the base branch/m);
+});
+
+test('verify.sh android: an emulator starts each run online and upright, a stuck test call is ended before each flow, an app that won\'t install for space is removed and installed again, --cold-boot skips the snapshot, and the team\'s device setup runs on each device (issue #21)', { skip }, () => {
+  const files = { '.maestro/home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n- takeScreenshot: home\n' };
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files, env: { FAKE_CALL: '5551234', FAKE_FULL: '1' }, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.calls, /^-s emulator-5556 shell cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; settings put system user_rotation 0$/m);
+  assert.strictEqual((r.calls.match(/^-s emulator-5556 shell input keyevent KEYCODE_ENDCALL$/gm) || []).length, 1, 'ended once, and not again once it\'s idle');
+  assert.match(r.out, /^android: emulator-5556 is out of storage: removing the app and its test app there \(an emulator\) and installing again$/m);
+  assert.match(r.calls, /^-s emulator-5556 uninstall com\.example\.app\n-s emulator-5556 uninstall com\.example\.app\.test\n-s emulator-5556 install -r /m);
+  // still full: what to do
+  const full = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files, env: { FAKE_FULL: 'always' }, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.notStrictEqual(full.status, 0);
+  assert.match(full.out, /the app didn't install on emulator-5556: .*INSUFFICIENT_STORAGE.* \(still out of storage: wipe its data in Android Studio's Device Manager, or check again with --cold-boot\)/);
+  // --cold-boot: an emulator this run starts doesn't load its snapshot
+  const cold = verifyAndroid({ connected: [], avds: 'P35', build: true, maestro: record, files, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait', '--cold-boot'] });
+  assert.strictEqual(cold.status, 0, cold.out);
+  assert.match(cold.calls, /^emulator -avd P35 -no-snapshot-save -no-boot-anim -no-snapshot-load$/m);
+  // the team's device setup: on each device, once; a device it fails on isn't checked
+  const setup = { ...files, '.amk-test': 'device: sh scripts/device.sh\n', 'scripts/device.sh': 'echo "device $AMK_PLATFORM $AMK_DEVICE" >> "$FAKE_STATE.calls"\n[ -z "$FAKE_SETUP_FAILS" ] || { echo "no fixtures folder"; exit 1; }\n' };
+  const dev = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files: setup, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.strictEqual(dev.status, 0, dev.out);
+  assert.strictEqual((dev.calls.match(/^device android emulator-5556$/gm) || []).length, 1);
+  const bad = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files: setup, env: { FAKE_SETUP_FAILS: '1' }, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.notStrictEqual(bad.status, 0);
+  assert.match(bad.out, /^android: the device setup \(\.amk-test device\) failed on emulator-5556, so it isn't checked: no fixtures folder$/m);
+  assert.strictEqual(bad.maestro, '', 'no flow ran there');
+});
+
+test('verify.sh android: a run that\'s stopped during a flow ends at once, and ends Maestro (issue #21)', { skip }, () => {
+  const files = { '.maestro/home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n' };
+  // Maestro stops verify.sh (its parent), then takes 8 seconds: before, the run waited for it, and Maestro went on
+  const stops = 'kill -TERM "$PPID"; sleep 8; touch "$FAKE_STATE.maestro-finished"';
+  const start = Date.now();
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: stops, files, args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'] });
+  assert.strictEqual(r.status, 130, r.out);
+  assert.ok(Date.now() - start < 7000, 'it didn\'t wait for the flow');
+  spawnSync('sleep', ['9']);
+  assert.ok(!fs.existsSync(path.join(r.app, '../state.maestro-finished')), 'Maestro was ended');
+});
+
+test('verify.sh android: no build when nothing the app is built from changed since the last check build, a build that fails on duplicate resources is cleaned and built again, and --failed runs only what failed (issue #21)', { skip }, () => {
+  const args = ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'];
+  const files = { '.gitignore': '.amk/\n', 'src/App.tsx': 'export {};\n', '.maestro/home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n- takeScreenshot: home\n' };
+  // a check before this one, in the same app
+  const before = (change = () => {}) => (app, run) => { run(args); change(app); };
+  const builds = r => (r.calls.match(/^gradlew assemble/gm) || []).length;
+  const flowOnly = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: record, files, args, prepare: before(app => fs.appendFileSync(path.join(app, '.maestro/home.yaml'), '- takeScreenshot: again\n')) });
+  assert.strictEqual(flowOnly.status, 0, flowOnly.out);
+  assert.strictEqual(builds(flowOnly), 1, 'the first check only');
+  assert.match(flowOnly.out, /^android: nothing the app is built from changed since the last check build: checking that one \(AMK_REBUILD=1 builds anyway\)$/m);
+  const code = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: record, files, args, prepare: before(app => fs.writeFileSync(path.join(app, 'src/App.tsx'), 'export const x = 1;\n')) });
+  assert.strictEqual(builds(code), 2, 'the app changed');
+  const mock = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: record, files: { ...files, '.amk-mock': 'MOCK=1\n' }, args: [...args, '--mock'], prepare: before() });
+  assert.strictEqual(builds(mock), 2, 'another API');
+  const forced = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: record, files, args, env: { AMK_REBUILD: '1' }, prepare: before() });
+  assert.strictEqual(builds(forced), 2, 'AMK_REBUILD');
+  // Duplicate resources: cleaned, built again
+  const stale = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files, args, prepare: app => fs.writeFileSync(path.join(app, 'android/gradlew'),
+    '#!/bin/sh\necho "gradlew $*" >> "$FAKE_STATE.calls"\ncase " $* " in *" clean "*) touch "$FAKE_STATE.cleaned"; exit 0 ;; esac\n[ -f "$FAKE_STATE.cleaned" ] || { echo "> A failure occurred while executing MergeResources"; echo "   > [raw/app_config] Duplicate resources"; exit 1; }\n', { mode: 0o755 }) });
+  assert.strictEqual(stale.status, 0, stale.out);
+  assert.match(stale.out, /^android: the build failed on files an earlier build left \(Duplicate resources\): cleaning it and building again$/m);
+  assert.match(stale.calls, /^gradlew assembleXRelease .*\ngradlew clean --no-daemon -q\ngradlew assembleXRelease /m);
+  // --failed: the flow that failed in the last run, alone; with none, it says so
+  const two = { ...files, '.maestro/a.yaml': 'appId: ${APP_ID}\n# FAKE: setup\n---\n- launchApp\n' };
+  const failsA = String.raw`for last; do :; done
+if grep -q 'FAKE: setup' "$last" && [ ! -f "$FAKE_STATE.fixed" ]; then echo "  Assert that id: x is visible... FAILED"; echo ""; echo "Element not found: id: x"; exit 1; fi
+` + record;
+  const first = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: failsA, files: two, args, prepare: before(app => fs.writeFileSync(path.join(app, '../state.maestro'), '')) });
+  assert.match(first.out, /^After a fix to flows only: the same command with --failed runs those again/m);
+  const again = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, git: true, maestro: failsA, files: two, args: [...args, '--failed'], prepare: before(app => { fs.writeFileSync(path.join(app, '../state.maestro'), ''); fs.writeFileSync(path.join(app, '../state.fixed'), ''); }) });
+  assert.strictEqual(again.status, 0, again.out);
+  assert.match(again.out, /^verify: --failed: a $/m);
+  assert.strictEqual(again.maestro, 'emulator-5556 direct a.yaml\n', 'only a');
+  assert.strictEqual(builds(again), 1, 'no build: only the flow changed');
+  const none = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: record, files, args: [...args, '--failed'] });
+  assert.strictEqual(none.status, 2);
+  assert.match(none.out, /^verify: --failed: no flow failed in the last run of \.amk\/evidence\/run$/m);
+});
+test('verify.sh with no arguments prints how to use it, and checks nothing (issue #21)', () => {
+  const r = spawnSync('sh', [path.join(__dirname, '../stacks/react-native/template/scripts/amk/verify.sh')], { cwd: tmpDir('amk-verify-usage-'), encoding: 'utf8' });
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stdout, /^Usage: sh scripts\/amk\/verify\.sh \[quick\|ios\|android\|all/);
+  assert.match(r.stdout, /--failed {8}only the flows that failed/);
+  assert.doesNotMatch(r.stdout, /^#/m);
+});
+
+test('verify.sh: a flow\'s reset runs before it on each screen, so a flow that changes data starts from the same data upright and turned (issue #21)', { skip }, () => {
+  const r = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, rotates: true, maestro: record, files: { ...teamCommands, '.maestro/leads.yaml': flowWith('passes', 'leads') },
+    args: ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone'] });
+  assert.strictEqual(r.status, 0, r.out);
+  assert.deepStrictEqual(r.calls.split('\n').filter(l => l.startsWith('reset ')), ['reset leads leads android emulator-5556', 'reset leads leads android-landscape emulator-5556']);
 });

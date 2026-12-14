@@ -328,6 +328,19 @@ const ASSERTS = /^(assertVisible|assertNotVisible|assertTrue|assertWithAI|assert
 // buttons of system dialogs (permission prompts, alerts), which have no testID
 const SYSTEM_BUTTON = /^(allow|allow while using (the )?app|allow once|only this time|while using the app|ok|cancel|continue|don.t allow|not now|deny|close)$/i;
 const unquote = v => { v = v.trim(); return /^'.*'$/.test(v) ? v.slice(1, -1).replace(/''/g, "'") : /^".*"$/.test(v) ? v.slice(1, -1) : v; };
+// dates written into a flow, which fail once the data or the day moves on
+const FIXED_DATE = /\b20\d\d-\d\d-\d\d\b|\b20\d{6}\b|\b\d{1,2}\/\d{1,2}\/20\d\d\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2},?\s+)?20\d\d\b|\b\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+20\d\d\b/i;
+// other apps' element ids (the Phone app's, Settings'), which change with the device's system image; not the
+// permission prompt's, which flows answer
+const OTHER_APP = /^(com\.(google\.)?android\.(?!permissioncontroller|packageinstaller)[\w.]+):id\//;
+// screens other than a phone held upright, where a tap at a point lands somewhere else
+let wideScreens = null;
+const wide = () => {
+  if (wideScreens === null) {
+    try { const sc = require('./screens.js'); const all = [...sc.list(sc.screens(root), 'ios'), ...sc.list(sc.screens(root), 'android')]; wideScreens = [...new Set(all)].filter(x => x !== 'phone-portrait'); } catch { wideScreens = []; }
+  }
+  return wideScreens;
+};
 let noMaestro = false;
 // Maestro there but unable to start (a sandbox that keeps it out of ~/.maestro, a broken Java): its first line
 let maestroFailed = '';
@@ -343,6 +356,9 @@ function checkFlow(file, text) {
   // a runFlow's indent while its when: says platform: Android (its commands run there only); -1 outside one
   let runFlowAt = -1;
   let androidOnly = -1;
+  // where its scenarios start: a step after that checks the change, a step before sets up
+  const scenarioAt = text.search(/^\s*#\s*Scenario\b/im);
+  const inScenario = at => scenarioAt >= 0 && at > scenarioAt;
   const done = () => { if (cmd === 'extendedWaitUntil' && !optional) asserts++; };
   for (const l of stripYamlComments(text).split('\n')) {
     const at = offset;
@@ -355,7 +371,15 @@ function checkFlow(file, text) {
       if (cmd === 'runFlow') runFlowAt = indent;
     }
     if (/^\s*platform\s*:\s*['"]?android\b/i.test(l) && runFlowAt >= 0) androidOnly = runFlowAt;
-    if (/^\s*optional\s*:\s*true\b/.test(l)) optional = true;
+    if (/^\s*optional\s*:\s*true\b/.test(l)) {
+      optional = true;
+      if ((TAPS.test(cmd || '') || ASSERTS.test(cmd || '')) && inScenario(at)) {
+        add('!', at, `optional: true on a scenario's ${cmd}: the flow passes when it can't be done, so the scenario passes unchecked. Make it required, or move it to the setup before the first "# Scenario"`);
+      }
+    }
+    if (/(^\s*|[{,]\s*)point\s*:/.test(l) && TAPS.test(cmd || '') && wide().length) {
+      add('!', at, `a tap at a point lands elsewhere on the app's other screens (${wide().join(', ')}): tap by testID (id:)`);
+    }
     const app = /^appId\s*:\s*(.+)$/.exec(l);
     if (app && !/\$\{APP_ID\}/.test(app[1])) add('!', at, `appId ${app[1].trim()}: verify.sh sets APP_ID for the build it checks, which a flavor or scheme changes: use appId: \${APP_ID}`);
     // what this line selects: the command's own value (tapOn: Save), keys of an inline map, or a key below the command
@@ -369,6 +393,10 @@ function checkFlow(file, text) {
       if (kind === 'text' && TAPS.test(cmd) && !SYSTEM_BUTTON.test(value) && !value.includes('${')) {
         add('!', at, `${cmd} "${value}" taps by text: on iOS a label and its control both match, and on a real iPhone a hidden one can; tap by testID (id:)`);
       }
+      if (!value.includes('${') && FIXED_DATE.test(value)) add('!', at, `"${value}" is a fixed date: it fails once the data or the day moves on. Match by testID and structure, or work the date out in the flow (a runScript, \${output...})`);
+      else if (kind === 'text' && ASSERTS.test(cmd) && /\b(today|yesterday|tomorrow)\b/i.test(value)) add('!', at, `"${value}" depends on the day the flow runs, and on when its data was made: match by testID, or make the data in the flow`);
+      const other = kind === 'id' && OTHER_APP.exec(value);
+      if (other) add('!', at, `id ${value} is another app's (${other[1]}): its ids change with the device's system image. Check this app's own screen instead`);
       if (kind === 'text' && /['’]/.test(value)) add('!', at, `"${value}" has an apostrophe, which a real iPhone can't search for (maestro-runner): match a testID, or text without it`);
     }
     // iOS has no back key: Maestro's back does nothing there, and the flow goes on from the wrong screen

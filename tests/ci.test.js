@@ -63,7 +63,7 @@ test('the nightly issue: the flows that failed twice, no paths or device IDs, th
     'login\tflaky\twhen the keyboard covered the button\t'].join('\n'));
   const text = spawnSync(process.execPath, [path.join(KIT, 'scripts/amk/report.js'), path.join(dir, 'ci'), '--issue-text', 'https://github.com/o/r/actions/runs/9'], { encoding: 'utf8' });
   assert.strictEqual(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^Nightly e2e: flows fail\n\n2 of 3 flows passed on 1 screen, 1 flaky\. These failed twice:\n\n- android: checkout, failed at step 3 on <device>: Assertion is false: "Paid" is visible \(see <path>\)\n/);
+  assert.match(text.stdout, /^Nightly e2e: flows fail\n\n2 of 3 flows passed on 1 screen; 1 failed at a scenario step, 1 flaky\. These failed twice:\n\n- android: checkout, failed at step 3 on <device>: Assertion is false: "Paid" is visible \(see <path>\)\n/);
   assert.doesNotMatch(text.stdout, /- android: login/, 'a flaky flow isn\'t listed');
   assert.match(text.stdout, /The run, with each flow's screenshots and logs as an artifact: https:\/\/github\.com\/o\/r\/actions\/runs\/9/);
   const before = spawnSync(process.execPath, [path.join(KIT, 'scripts/amk/report.js'), path.join(dir, 'missing'), '--issue-text', ''], { encoding: 'utf8' });

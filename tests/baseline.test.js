@@ -370,3 +370,13 @@ test('test --related: only the Jest tests related to the files changed since the
   assert.match(calls[0], new RegExp(`^--changedSince=${sha} --json --outputFile=`));
   assert.doesNotMatch(calls[1], /changedSince/, 'without --related, every test');
 });
+
+test('lint: no code changed and ESLint can\'t run at all is no pass: nothing was checked (issue #21)', () => {
+  const dir = app();
+  write(dir, 'specs/a/spec.md', '# a\n');
+  assert.strictEqual(check(dir, 'lint').code, 0, 'old errors, nothing changed: a pass');
+  write(dir, 'node_modules/eslint/bin/eslint.js', 'console.error("Oops! Something went wrong! :(");\nconsole.error("ESLint couldn\'t find the plugin \\"eslint-plugin-react\\".");\nprocess.exit(2);\n');
+  const r = check(dir, 'lint');
+  assert.strictEqual(r.code, 3, r.out);
+  assert.match(r.out, /lint: failed, and it can't be compared with main \([0-9a-f]{7}\): ESLint couldn't run \(it said: ESLint couldn't find the plugin "eslint-plugin-react"\.\), so nothing is known about the code: fix that first/);
+});

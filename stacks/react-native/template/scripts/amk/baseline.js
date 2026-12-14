@@ -254,7 +254,14 @@ function newLintErrors(sha) {
   if (setup.length) return { reason: `the change edits the ESLint setup (${setup.join(', ')}), so any error could be new` };
   const eslint = eslintCli();
   if (!eslint) return { reason: 'ESLint isn\'t installed' };
-  const files = changed.filter(f => /\.(js|jsx|ts|tsx)$/.test(f) && !f.startsWith('scripts/amk/') && fs.existsSync(path.join(root, f)));
+  const code = f => /\.(js|jsx|ts|tsx)$/.test(f) && !f.startsWith('scripts/amk/') && fs.existsSync(path.join(root, f));
+  const files = changed.filter(code);
+  // no code changed: "none of 0 files has a new error" says nothing when ESLint can't run at all (its config, a
+  // plugin), so it's tried on a file of the app
+  if (!files.length) {
+    const probe = git('ls-files').split('\n').find(code);
+    if (probe && lintErrorsNotAt(sha, [probe], eslint) === null) return { reason: `ESLint couldn't run${lintWhy ? ` (it said: ${lintWhy})` : ''}, so nothing is known about the code: fix that first` };
+  }
   const fresh = lintErrorsNotAt(sha, files, eslint);
   if (fresh) return { fresh, files: files.length };
   // a config in a folder above the app (a git worktree inside the main checkout) that ESLint reads too

@@ -48,7 +48,7 @@ test('maestro-env.sh in a git worktree: the main checkout\'s .maestro/.env.local
   assert.strictEqual(fromShell.stderr, '');
   fs.writeFileSync(path.join(dir, '.maestro/.env.local'), 'MAESTRO_EMAIL=main@example.com\nMAESTRO_PIN=1234\n');
   const found = run(wt);
-  assert.strictEqual(found.stdout, '[main@example.com][1234]', found.stderr);
+  assert.strictEqual(found.stdout, "verify: test logins: the main checkout's .maestro/.env.local\n[main@example.com][1234]", 'where they came from, said: nothing to copy');
   assert.strictEqual(found.stderr, '');
   fs.writeFileSync(path.join(wt, '.maestro/.env.local'), 'MAESTRO_EMAIL=wt@example.com\n');
   assert.strictEqual(run(wt).stdout, '[wt@example.com][1234]', 'its own first, then the main checkout\'s');
