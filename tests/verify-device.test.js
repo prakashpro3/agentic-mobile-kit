@@ -1435,3 +1435,24 @@ test('verify.sh: a flow\'s reset runs before it on each screen, so a flow that c
   assert.strictEqual(r.status, 0, r.out);
   assert.deepStrictEqual(r.calls.split('\n').filter(l => l.startsWith('reset ')), ['reset leads leads android emulator-5556', 'reset leads leads android-landscape emulator-5556']);
 });
+
+test('verify.sh android: Maestro\'s driver that didn\'t answer before a flow\'s first step is stopped and the flow runs once more; failing so on each try, it\'s the device, not the change', { skip }, () => {
+  const files = { '.maestro/home.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n# Scenario 1: home\n- takeScreenshot: home\n' };
+  // DRIVER_FAILS: how many tries fail at once, as Maestro does when its driver on the device is stuck
+  const stuck = String.raw`for last; do :; done
+debug=$(echo "$@" | sed 's/.*--debug-output \([^ ]*\).*/\1/')
+n=$(cat "$FAKE_STATE.driver" 2> /dev/null || echo 0); n=$((n + 1)); echo $n > "$FAKE_STATE.driver"
+if [ "$n" -le "$DRIVER_FAILS" ]; then mkdir -p "$debug"; echo "Caused by: java.io.IOException: Command failed (tcp:52765): closed" > "$debug/maestro.log"; echo "Maestro instrumentation could not be initialized"; exit 1; fi
+` + record;
+  const args = ['android', '--flavor', 'x', '--label', 'run', '--screens', 'phone-portrait'];
+  const once = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: stuck, files, args, sleepless: true, env: { DRIVER_FAILS: '1' } });
+  assert.strictEqual(once.status, 0, once.out);
+  assert.match(once.out, /^ {2}android: Maestro's driver on emulator-5556 didn't answer before flow home started; stopping it and running the flow once more$/m);
+  assert.match(once.calls, /^-s emulator-5556 shell am force-stop dev\.mobile\.maestro\n-s emulator-5556 shell am force-stop dev\.mobile\.maestro\.test$/m);
+  assert.doesNotMatch(once.out, /flaky/, 'the driver, not the flow');
+  const always = verifyAndroid({ connected: ['emulator-5556 P35'], build: true, maestro: stuck, files, args, sleepless: true, env: { DRIVER_FAILS: '9' } });
+  assert.notStrictEqual(always.status, 0);
+  assert.match(always.out, /failed before its first step: Maestro's driver on the device didn't answer, on each try/);
+  assert.match(always.out, /^android: flows 0\/1 passed; 1 lost the device, /m);
+  assert.doesNotMatch(always.out, /failed at a scenario step/);
+});

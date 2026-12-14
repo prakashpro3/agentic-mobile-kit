@@ -831,6 +831,13 @@ lost_device() {
   grep -qs -E 'device offline|DeviceServerDiedException|Device server died' "$debug/maestro.log" ||
     grep -qs -E 'was requested, but it is not connected|Device server died' "$1"
 }
+# Maestro's driver on an Android device that didn't start or answer, before the flow's first step ($1: its output): one
+# Maestro run right after another, or beside another on this machine, can leave it stuck, and every try after fails the
+# same way within a second until it's stopped
+driver_lost() {
+  ! grep -qE '\.\.\. *(COMPLETED|FAILED|SKIPPED|WARNED)' "$1" &&
+    grep -qs -E 'Command failed \(tcp:[0-9]+\): closed|instrumentation could not be initialized' "$debug/maestro.log" "$1"
+}
 # waits until the Android device $1 answers three times in a row, 10 seconds apart (3 minutes at most)
 steady() {
   "$adb" reconnect offline > /dev/null 2>&1 || true
@@ -988,6 +995,13 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
         ok=0
         run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
       done
+    elif [ "$ok" != 0 ] && [ "${1%%-*}" = android ] && driver_lost "$out/$name.log"; then
+      echo "  $1: Maestro's driver on $2 didn't answer before flow $name started; stopping it and running the flow once more"
+      "$adb" -s "$2" shell am force-stop dev.mobile.maestro > /dev/null 2>&1 || true
+      "$adb" -s "$2" shell am force-stop dev.mobile.maestro.test > /dev/null 2>&1 || true
+      sleep 3
+      ok=0
+      run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
     elif [ "$ok" != 0 ] && is_real "$2" && grep -qs 'explicitly trusted' "$out/$name.log"; then
       # as launch_check found it does: here after clearState installed the app again, which it opened a moment later
       echo "  $1: the device didn't open the app it had just installed again; running flow $name once more"
@@ -1048,13 +1062,15 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       case " $gone " in *" $2 "*) why="when $2 went away (adb doesn't list it any more)" ;; esac
       [ -n "$why" ] || [ "${1%%-*}" != android ] || ! lost_device "$out/$name.log" ||
         why="when the device went offline, on each try (an emulator under load drops out: check again with fewer devices open)"
+      [ -n "$why" ] || [ "${1%%-*}" != android ] || ! driver_lost "$out/$name.log" ||
+        why="before its first step: Maestro's driver on the device didn't answer, on each try (another Maestro run on this machine, or one just before it: check again once that's done)"
       shot=$(failure_shot "$2")
       [ -z "$why" ] || echo "    failed $why"
       [ -z "$shot" ] || echo "    the screen when it failed: ${shot#"$root"/}"
       # where it failed: its setup (before its scenarios: the data, the test account or the device), a scenario step
       # (the change's, most likely), a failure the base branch has too, the device, or the flow itself
       if [ -n "$bad" ]; then cause=flow
-      elif case " $gone " in *" $2 "*) true ;; *) false ;; esac || { [ "${1%%-*}" = android ] && lost_device "$out/$name.log"; }; then cause=device
+      elif case " $gone " in *" $2 "*) true ;; *) false ;; esac || { [ "${1%%-*}" = android ] && { lost_device "$out/$name.log" || driver_lost "$out/$name.log"; }; }; then cause=device
       else
         c=$(node scripts/amk/flow-cause.js "$f" "$why" 2> /dev/null) || c=""
         cause=$(printf %s "$c" | cut -f1) cstep=$(printf %s "$c" | cut -f2) since=$(printf %s "$c" | cut -f3)
