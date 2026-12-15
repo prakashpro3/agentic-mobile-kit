@@ -1264,6 +1264,12 @@ quick() {
   node scripts/amk/rn-check.js > "$evidence/rn-check.log" 2>&1 || status=1
   head -n 40 "$evidence/rn-check.log"
   [ "$(wc -l < "$evidence/rn-check.log")" -le 40 ] || echo "  … all of it in ${evidence#"$root"/}/rn-check.log"
+  # the dependencies this branch adds or upgrades, against React Native Directory (libraries.js): one that's unmaintained,
+  # archived, without the New Architecture or unchanged for a year is a warning, as rn-check's are (fixed, or the user
+  # told why it stays); offline, it says so. Nothing to look up, and nothing said, when no dependency changed
+  libs=0
+  node scripts/amk/libraries.js check > "$evidence/libraries.log" 2>&1 || libs=$?
+  [ "$libs" = 0 ] || sed 's/^/  /' "$evidence/libraries.log"
   # the verdict once more, last: what an agent reads when it looks at the end of the output
   if [ "$status" = 0 ]; then echo "quick: passed"; else echo "quick: FAILED, see above"; fi
 }

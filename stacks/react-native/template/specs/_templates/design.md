@@ -24,6 +24,12 @@
 
 <!-- Screens, components, state, API calls, native changes (if any). Keep it to what the task needs. -->
 
+## Libraries and native code
+
+<!-- What React Native and the app's dependencies can't do (n/a when nothing): the library chosen, with its facts from
+     `node scripts/amk/libraries.js search` (platforms, New Architecture, last change, downloads), and the user's yes to
+     adding it; or, when none fits, "native code, approved by <who> on <date>: <what it does, why no library fits>". -->
+
 ## API contract
 
 <!-- Only for calls this feature needs that the backend doesn't have yet (n/a otherwise): the backend's OpenAPI file (its

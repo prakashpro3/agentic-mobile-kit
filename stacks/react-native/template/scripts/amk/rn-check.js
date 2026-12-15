@@ -83,19 +83,27 @@ if (process.argv.includes('--write-caps')) {
 }
 
 const changed = new Map(); // file -> Set of line numbers, or 'all'
+// the app's own native code (Kotlin, Java, Swift, Objective-C, C, C++; an Expo module's too), not the pods' -> its first
+// changed line
+const NATIVE = /^(?:(?:ios|android)\/(?!Pods\/)|modules\/[^/]+\/(?:ios|android)\/).+\.(?:swift|m|mm|h|c|cc|cpp|kt|java)$/;
+const native = new Map();
 const hunks = new Map(); // file -> the diff's [base start, base lines, start, lines], to find a line's place in the base
 if (sha) {
   let file = null;
   for (const line of (git('diff', '-U0', '--no-color', '--no-ext-diff', '--relative', '-M', '--diff-filter=ACMR', sha) || '').split('\n')) {
     if (line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? null : line.slice(6); continue; }
     const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (h && file && NATIVE.test(file) && !native.has(file)) native.set(file, Number(h[3]) || 1);
     if (!h || !file || !(source(file) || flowFile(file))) continue;
     if (!changed.has(file)) { changed.set(file, new Set()); hunks.set(file, []); }
     hunks.get(file).push([Number(h[1]), Number(h[2] ?? 1), Number(h[3]), Number(h[4] ?? 1)]);
     for (let n = Number(h[3]), end = n + Number(h[4] ?? 1); n < end; n++) changed.get(file).add(n);
   }
 }
-for (const f of (git('ls-files', '--others', '--exclude-standard') || '').split('\n')) if (f && (source(f) || flowFile(f))) changed.set(f, 'all');
+for (const f of (git('ls-files', '--others', '--exclude-standard') || '').split('\n')) {
+  if (f && (source(f) || flowFile(f))) changed.set(f, 'all');
+  if (f && NATIVE.test(f)) native.set(f, 1);
+}
 
 // ---------- what the app uses ----------
 let pkg = {};
@@ -454,6 +462,13 @@ for (const [file, lines] of changed) {
     } else if (!touched && !f.always) continue;
     if (!findings.some(x => x.where === `${file}:${at}` && x.message === message)) findings.push({ ...f, message, where: `${file}:${at}` });
   }
+}
+
+// ---------- native code this branch adds or changes ----------
+// React Native or a maintained library first; the app's own native code only when none can do it, once the user approved
+// it (a library's own setup step in MainApplication or AppDelegate too: say which library needed it)
+for (const [file, at] of native) {
+  findings.push({ level: '!', where: `${file}:${at}`, message: `native code changed: only when React Native and no maintained library can do it (node scripts/amk/libraries.js search <a word or two>), and once the user approved it (${expoSdk ? 'docs/amk/expo.md' : 'docs/amk/react-native.md'}, Libraries and native code)` });
 }
 
 // ---------- file size and complexity, in the files this branch changed ----------

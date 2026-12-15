@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync, spawnSync, spawn } = require('child_process');
 const tmpDir = require('./tmp');
 
 const KIT = path.join(__dirname, '../stacks/react-native/template/scripts/amk');
@@ -644,4 +644,39 @@ test('rn-check: flow steps that break for reasons other than the change: a tap a
   assert.match(out, /! \.maestro\/orders\.yaml:17 {2}"Dec 4, 2026" is a fixed date/);
   assert.match(out, /! \.maestro\/orders\.yaml:18 {2}"Today" depends on the day the flow runs/);
   assert.doesNotMatch(out, /orders\.yaml:19 /, 'a date the flow works out');
+});
+
+test('rn-check: native code the branch adds or changes is a warning (a maintained library first, the user\'s approval); not the pods, nor Info.plist or JavaScript', () => {
+  const dir = app(undefined, { 'android/app/src/main/java/com/app/MainApplication.kt': 'class MainApplication\n', 'ios/App/AppDelegate.swift': '// app\n' });
+  write(dir, 'android/app/src/main/java/com/app/HapticsModule.kt', 'class HapticsModule\n');
+  write(dir, 'ios/App/AppDelegate.swift', '// app\n// changed\n');
+  write(dir, 'ios/Pods/Lib/Lib.m', '// a pod\n');
+  write(dir, 'ios/App/Info.plist', '<plist/>\n');
+  write(dir, 'modules/haptics/ios/HapticsModule.swift', '// an Expo module\n');
+  write(dir, 'src/ok.ts', 'export const ok = 1;\n');
+  const { out } = check(dir);
+  assert.match(out, /! android\/app\/src\/main\/java\/com\/app\/HapticsModule\.kt:1 {2}native code changed: only when React Native and no maintained library can do it \(node scripts\/amk\/libraries\.js search <a word or two>\), and once the user approved it \(docs\/amk\/react-native\.md, Libraries and native code\)/);
+  assert.match(out, /! ios\/App\/AppDelegate\.swift:2 {2}native code changed/, 'at its first changed line');
+  assert.match(out, /! modules\/haptics\/ios\/HapticsModule\.swift:1 {2}native code changed/);
+  assert.doesNotMatch(out, /Pods\/Lib|Info\.plist|MainApplication|src\/ok\.ts/);
+});
+
+test('verify.sh quick: a dependency the branch adds that isn\'t maintained is a warning, not a failure; nothing looked up when no dependency changed', { skip: process.platform === 'win32' && 'verify.sh needs sh' }, async t => {
+  const child = spawn(process.execPath, [path.join(__dirname, 'fake-directory.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => child.stdin.end());
+  const port = await new Promise(resolve => child.stdout.once('data', d => resolve(String(d).trim())));
+  const pkg = { scripts: { lint: 'node -e ""', typecheck: 'node -e ""', test: 'node -e ""' }, dependencies: { react: '19.2.3', 'react-native': '0.87.1' } };
+  const dir = app(pkg);
+  for (const f of fs.readdirSync(KIT)) write(dir, `scripts/amk/${f}`, fs.readFileSync(path.join(KIT, f), 'utf8'));
+  commit(dir, 'kit');
+  const temp = tmpDir('amk-rncheck-tmp-');
+  const quick = env => spawnSync('sh', ['scripts/amk/verify.sh', 'quick'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_BASE: 'main', TMPDIR: temp, ...env } });
+  const same = quick({ AMK_RN_DIRECTORY: 'http://127.0.0.1:9' });
+  assert.strictEqual(same.status, 0, same.stdout + same.stderr);
+  assert.doesNotMatch(same.stdout, /libraries|React Native Directory/);
+  write(dir, 'package.json', JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, 'react-native-camera': '4.2.1' } }));
+  const added = quick({ AMK_RN_DIRECTORY: `http://127.0.0.1:${port}`, AMK_NPM_REGISTRY: `http://127.0.0.1:${port}/npm` });
+  assert.strictEqual(added.status, 0, added.stdout + added.stderr);
+  assert.match(added.stdout, /^ {2}✗ react-native-camera \(React Native Directory\): unmaintained\n {2}1 of 1 don't fit a maintained library/m);
+  assert.match(added.stdout, /\nquick: passed\nEvidence: [^\n]*\n$/);
 });

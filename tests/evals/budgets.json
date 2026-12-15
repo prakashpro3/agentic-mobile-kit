@@ -1,9 +1,9 @@
 {
-  "m-bugfix": 700,
+  "m-bugfix": 725,
   "m-change": 650,
   "m-continue": 400,
   "m-explore": 450,
-  "m-feature": 2130,
+  "m-feature": 2170,
   "m-feature/build": 720,
   "m-feature/plan": 1000,
   "m-learn": 550,

@@ -116,6 +116,14 @@ In an app with language files (JSON under `i18n/`, `locales/`, `translations/` o
 - New apps from `init --new` also turn on `noUncheckedIndexedAccess`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch`. In an existing app, turning these on is a change of its own (`m-change`), since they flag code that already exists.
 - Import with the app's path alias when `tsconfig.json` has one (`@/` for `src/` in new apps) instead of long relative paths. In a bare app the alias also needs `babel-plugin-module-resolver` with the same mapping in `babel.config.js`, or Metro and Jest won't find the files.
 
+## Libraries and native code
+
+What React Native and the app's dependencies can't do comes from a library before any native code of the app's own:
+1. **Look the library up, don't recall it:** `node scripts/amk/libraries.js search <a word or two>` (haptic, camera, biometric) lists React Native Directory's candidates. One fits when it covers iOS and Android, supports the New Architecture, isn't marked unmaintained or archived, and changed in the last 12 months. Among those, take a widely used one from a known maintainer (Expo, Software Mansion, Callstack, Margelo, Shopify, the React Native community), with a permissive license (MIT, Apache-2.0, BSD).
+2. **Ask before adding it** (AGENTS.md), with its facts from that list, and name it in the spec's `design.md` (Libraries and native code).
+3. **None fits:** tell the user before writing any native code: what it does, why no library fits (what the search found), and the files it adds on each platform. Write it only once they approve, as a Turbo Module or a Fabric component with a TypeScript codegen spec, and record the approval in `design.md` (or `docs/amk/decisions.md` without a spec). A new iOS file joins the Xcode project through Xcode or a local pod, never by editing `project.pbxproj`.
+4. `verify.sh quick` warns about each dependency the branch adds or upgrades that doesn't fit (`libraries.js check`), and about each native file the branch changes. A library's own setup step (in `MainApplication` or `AppDelegate`) gets that warning too: say which library needed it.
+
 ## Native changes
 
 - After adding or removing a native dependency: `sh scripts/amk/pod-install.sh`, then rebuild both apps. Restart Metro with `--reset-cache` if the bundle looks stale.

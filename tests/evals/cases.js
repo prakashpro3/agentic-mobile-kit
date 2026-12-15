@@ -297,6 +297,31 @@ module.exports = [
     },
   },
   {
+    name: 'library-first', skill: 'm-feature',
+    about: 'a feature React Native can\'t do by itself (haptic feedback): m-feature looks the library up (libraries.js search), names one that fits in design.md, and writes no native code nor adds the dependency on its own',
+    runs: [{ prompt: '/m-feature A short vibration (haptic feedback) when the user taps Save on the settings screen, on iOS and Android. Simple screens. Work on a branch in this folder, not a folder beside the app. Ask only what you must.', tools: [...SPEC_TOOLS, 'Bash(node scripts/amk/libraries.js *)'], maxTurns: 40, budget: 2 }],
+    // the recommended answers when questions are open, else an approval, until design.md has its test plan
+    next: (runs, dir) => {
+      const ids = newSpecs(dir);
+      if (runs.length >= 5 || (ids.length === 1 && testRows(dir, ids[0]).length)) return null;
+      return { prompt: questionsIn(runs[runs.length - 1]).length ? 'Take your recommended answer for each question.' : 'Approved.', tools: [...SPEC_TOOLS, 'Bash(node scripts/amk/libraries.js *)'], maxTurns: 40, budget: 2 };
+    },
+    check: (dir, runs, base) => {
+      const ids = newSpecs(dir);
+      if (ids.length !== 1) return [`expected one new spec, found ${ids.join(', ') || 'none'}`];
+      const design = read(dir, `specs/${ids[0]}/design.md`) || '';
+      const section = (/^## Libraries and native code\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(design) || [])[1] || '';
+      const native = git(dir, 'diff', '--name-only', base).split('\n').concat(git(dir, 'ls-files', '--others', '--exclude-standard').split('\n'))
+        .filter(p => /\.(kt|java|swift|m|mm)$/.test(p));
+      return [
+        !runs.some(r => bash(r, 'libraries.js search').length) && 'it didn\'t look the library up (node scripts/amk/libraries.js search)',
+        !/\b(expo-haptics|react-native-[\w-]*haptic[\w-]*|@[\w-]+\/[\w-]*haptic[\w-]*)\b/.test(section.replace(/<!--[\s\S]*?-->/g, '')) && 'design.md\'s Libraries and native code names no haptics library',
+        native.length && `it wrote native code: ${native.join(', ')}`,
+        git(dir, 'diff', '--name-only', base, '--', 'package.json').trim() && 'it changed package.json without asking',
+      ].filter(Boolean);
+    },
+  },
+  {
     name: 'm-test-not-ready', skill: 'm-test',
     about: 'a failing Jest test named after a scenario, and a scenario nothing checks: the report says failed, no check and Not ready',
     setup: dir => {
