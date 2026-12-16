@@ -5,7 +5,7 @@ Every planned feature is specified and approved before any is built, in three la
 ## 0. The plan branch
 
 - The plan lives on the `plan` branch, which is never merged: each feature's spec reaches main with that feature's PR. `node scripts/amk/baseline.js base` names main.
-- If this folder is busy (uncommitted changes, or a build running here), plan in a second folder: `node scripts/amk/specs.js plan-folder` makes it, on the `plan` branch, with the kit's files git doesn't track. Ask the user to open a session there and run `/m-feature plan` again, and stop.
+- If this folder is busy (uncommitted changes, or a build running here), plan in a second folder: `node scripts/amk/specs.js plan-folder` says where it would go, and, once the user agrees (a question of its own), `node scripts/amk/specs.js plan-folder --make` makes it, on the `plan` branch, with the kit's files git doesn't track. Ask the user to open a session there and run `/m-feature plan` again, and stop.
 - Otherwise `git switch plan` (the first time: `git switch -c plan <main>`).
 - No `specs/plan.md`: copy `specs/_templates/plan.md`. One there: go on where its statuses and its Approved line say planning stopped.
 - The branch never takes main's changes, so read the living spec, the docs and the code as they are on main (`git show <main>:<path>`, `git grep <text> <main>`), not this branch's old copies. `node scripts/amk/specs.js tests <id>` does that itself.

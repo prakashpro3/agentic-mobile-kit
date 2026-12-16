@@ -13,7 +13,8 @@
 //                                             features (specs/plan.md on the plan branch): where each stands, and sizes
 //   node scripts/amk/specs.js check --plan     the plan: its features table, each planned spec, and what they get wrong
 //                                             together (a requirement added twice, a missing dependency, a loop, …)
-//   node scripts/amk/specs.js plan-folder      a second folder of this repository on the plan branch, to plan in while a
+//   node scripts/amk/specs.js plan-folder [--make]  what it would make, or with --make (once the user agreed) makes it:
+//                                             a second folder of this repository on the plan branch, to plan in while a
 //                                             build runs here, with the kit's files git doesn't track copied in
 //   node scripts/amk/specs.js start [<id>]     build a planned feature: the next ready one (approved, not taken, its
 //                                             dependencies built or on the build's stack), or <id>. Makes feature/<id>
@@ -873,7 +874,8 @@ function removeWorktree(id) {
   return 0;
 }
 
-function planFolder() {
+// without make, only what it would make: a run to look at it changes nothing
+function planFolder(make) {
   const top = git('rev-parse', '--show-toplevel');
   if (!top) { console.error('Not in a git repository.'); return 1; }
   const dir = path.join(path.dirname(top), `${path.basename(top)}-plan`);
@@ -881,6 +883,10 @@ function planFolder() {
   const main = exists('plan') || exists('origin/plan') ? null : mainRef();
   const how = exists('plan') ? [dir, 'plan'] : exists('origin/plan') ? ['-b', 'plan', dir, 'origin/plan'] : main && ['--no-track', '-b', 'plan', dir, main];
   if (!how) { console.error('No main branch found: set AMK_BASE to the branch features start from.'); return 1; }
+  if (!make) {
+    console.log(`Would make ${dir}: a second folder of this repository on the plan branch (${exists('plan') ? 'the branch here' : exists('origin/plan') ? 'from origin/plan' : `a new branch from ${main}`}), to plan in while a build runs here. Nothing changed: once the user agrees, node scripts/amk/specs.js plan-folder --make`);
+    return 0;
+  }
   try { execFileSync('git', ['worktree', 'add', ...how], { cwd: top, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { console.error(`git worktree add: ${String(e.stderr || e.message).trim()}`); return 1; }
   const { files, missed } = copyKitFiles(top, dir);
   console.log(`${dir}: on the plan branch${files.length ? `, with the ${files.length - missed.length} kit file(s) git doesn't track here` : ''}. It needs no installs or devices: open a session there and run /m-feature plan.`);
@@ -1123,7 +1129,7 @@ if (require.main === module) {
   } else if (cmd === 'branch' && args[0]) {
     process.exitCode = branchFeature(args[0], args.includes('--here'));
   } else if (cmd === 'plan-folder') {
-    process.exitCode = planFolder();
+    process.exitCode = planFolder(args.includes('--make'));
   } else if (cmd === 'import' && args[0]) {
     process.exitCode = importList(args[0]);
   } else {

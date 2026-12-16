@@ -303,7 +303,13 @@ test('plan-folder: a second folder on the plan branch, with the kit\'s files git
   commit(dir, 'the kit, its folders out of git');
   const second = `${dir}-plan`;
   try {
-    const { out, code } = run(dir, 'plan-folder');
+    // to look at it changes nothing: what it would make, and how
+    const look = run(dir, 'plan-folder');
+    assert.strictEqual(look.code, 0, look.out);
+    assert.match(look.out, /^Would make .*-plan: a second folder of this repository on the plan branch \(a new branch from main\), to plan in while a build runs here\. Nothing changed: once the user agrees, node scripts\/amk\/specs\.js plan-folder --make$/m);
+    assert.ok(!fs.existsSync(second), 'no folder');
+    assert.strictEqual(git(dir, 'branch', '--list', 'plan').trim(), '', 'no plan branch');
+    const { out, code } = run(dir, 'plan-folder', '--make');
     assert.strictEqual(code, 0, out);
     assert.match(out, /-plan: on the plan branch, with the \d+ kit file\(s\) git doesn't track here/);
     assert.strictEqual(git(second, 'branch', '--show-current').trim(), 'plan');
