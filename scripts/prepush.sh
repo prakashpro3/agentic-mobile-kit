@@ -123,7 +123,7 @@ newapp() {
   mkdir -p "$d" && cd "$d" || return 1
   node "$work/next/bin/cli.js" init --new "$kind" < /dev/null || { echo "FAIL init --new $kind"; return 1; }
   size=$(wc -c < AGENTS.md | tr -d ' ')
-  [ "$size" -le 8192 ] || { echo "FAIL AGENTS.md is $size bytes, over doctor's 8192"; return 1; }
+  [ "$size" -le 12288 ] || { echo "FAIL AGENTS.md is $size bytes, over doctor's 12288"; return 1; }
   sh scripts/amk/verify.sh quick || { echo "FAIL verify.sh quick"; return 1; }
   rc=$(node scripts/amk/release-check.js); echo "$rc"
   case "$rc" in *'0 problem(s), 0 warning(s).'*) ;; *) echo "FAIL release-check found something in a new app"; return 1 ;; esac

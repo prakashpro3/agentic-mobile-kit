@@ -4,12 +4,15 @@
 // kit, with a clean environment, the project's settings only and exactly the tools the case allows, then checks the files
 // written and the tool calls made. It reports each case's result, time and tokens, and the pass rate by skill, next to
 // the previous kit version's (tests/evals/results/<version>.json, which a full run writes), and checks each skill's
-// length against its budget (budgets.json). It never runs anywhere but in the apps it made: each holds a token this run
+// size against the ceiling the AI tools allow, and its rules against their snapshot (skill-rules.json). It never runs
+// anywhere but in the apps it made: each holds a token this run
 // wrote, checked before every run. The logs, redacted, stay in the temporary folder it prints.
 // Run it before a release, and after a model or Claude Code update. It signs in with your Claude Code login (the shell's
 // API key and other variables are left out), and a run with Haiku costs well under a dollar.
 // Usage: node tests/evals/run.js [--case <name>[,<name>…]] [--model <model>] [--keep] [--budgets] [--list]
-//   --budgets  only the skills' length (npm test checks that too)    --keep  leave the apps, to look at them
+//   --budgets  only the skills' size against the ceiling, and the rules snapshot (npm test checks both)
+//   --rules --update  write the rules snapshot again, after a change that drops or adds a rule on purpose
+//   --keep  leave the apps, to look at them
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -23,18 +26,75 @@ const RESULTS = path.join(__dirname, 'results');
 const VERSION = require(path.join(KIT, 'package.json')).version;
 const { redact } = require(path.join(TEMPLATE, 'scripts/amk/redact.js'));
 
-// ---------- the skills' length ----------
-const words = text => text.split(/\s+/).filter(Boolean).length;
+// ---------- the skills' size, against what the AI tools allow (docs/research/platform-limits.md) ----------
+// Claude Code keeps the first 5,000 tokens of a skill after compaction, and the Agent Skills spec advises under 5,000
+// tokens and 500 lines; Antigravity cuts a preloaded skill at 24,000 bytes. The ceiling is 80% of each, so a skill grows
+// without its rules being reworded, and one at the ceiling gets a page of its own. Tokens are estimated from bytes, at the
+// 2.89 bytes a token Claude's tokenizer gave the kit's skills (Haiku and Sonnet alike, measured 2026-12-16)
+const BYTES_PER_TOKEN = 2.89;
+const CEILING = { tokens: 4000, bytes: 20000, lines: 500, description: 1024 };
+const SKILLS = path.join(TEMPLATE, '.agents/skills');
 // each kit skill's SKILL.md, and each other page of steps in its folder (m-feature/plan for m-feature's plan.md)
-const skillSizes = (dir = path.join(TEMPLATE, '.agents/skills')) => Object.fromEntries(fs.readdirSync(dir).filter(n => /^m-/.test(n)).sort()
+const skillFiles = (dir = SKILLS) => fs.readdirSync(dir).filter(n => /^m-/.test(n)).sort()
   .flatMap(n => fs.readdirSync(path.join(dir, n)).filter(f => f.endsWith('.md')).sort()
-    .map(f => [f === 'SKILL.md' ? n : `${n}/${f.slice(0, -3)}`, words(fs.readFileSync(path.join(dir, n, f), 'utf8'))])));
-const budgets = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'budgets.json'), 'utf8'));
-const budgetProblems = (sizes, limits) => [
-  ...Object.entries(sizes).map(([n, w]) => (!(n in limits) ? `${n}: no budget in tests/evals/budgets.json`
-    : w > limits[n] ? `${n}: ${w} words, over its budget of ${limits[n]}: shorten it, or move steps into a script` : null)).filter(Boolean),
-  ...Object.keys(limits).filter(n => !(n in sizes)).map(n => `${n}: a budget for a skill that isn't there`),
-];
+    .map(f => ({ name: f === 'SKILL.md' ? n : `${n}/${f.slice(0, -3)}`, file: path.join(dir, n, f), skill: n, main: f === 'SKILL.md' })));
+const measure = text => ({ tokens: Math.round(Buffer.byteLength(text) / BYTES_PER_TOKEN), bytes: Buffer.byteLength(text), lines: text.split('\n').length });
+const skillSizes = (dir = SKILLS) => Object.fromEntries(skillFiles(dir).map(f => [f.name, measure(fs.readFileSync(f.file, 'utf8'))]));
+const readIf = p => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
+// a file over the ceiling, a description over the spec's limit, or a skill a tool could start by itself (and list, with
+// its description, on every turn)
+function sizeProblems(dir = SKILLS) {
+  const out = [];
+  for (const f of skillFiles(dir)) {
+    const text = fs.readFileSync(f.file, 'utf8');
+    const m = measure(text);
+    const over = [m.tokens > CEILING.tokens && `${m.tokens} tokens, over ${CEILING.tokens} (Claude Code keeps the first 5,000 of a skill after compaction)`,
+      m.bytes > CEILING.bytes && `${m.bytes} bytes, over ${CEILING.bytes} (Antigravity cuts a preloaded skill at 24,000)`,
+      m.lines > CEILING.lines && `${m.lines} lines, over ${CEILING.lines}`].filter(Boolean);
+    if (over.length) out.push(`${f.name}: ${over.join('; ')}: move a step to a page of its own (${f.skill}/<step>.md) and point to it from the skill, rather than trimming it`);
+    // a page of steps is one read away: its own SKILL.md points to it (the spec: references one level deep), not another page
+    if (!f.main && !readIf(path.join(dir, f.skill, 'SKILL.md')).includes(`${f.skill}/${path.basename(f.file)}`)) {
+      out.push(`${f.name}: its SKILL.md doesn't point to it (\`.agents/skills/${f.skill}/${path.basename(f.file)}\`): a page is read only when the skill says so, one level deep`);
+    }
+    if (!f.main) continue;
+    const description = (/^description:[ \t]*(.*)$/m.exec(text) || [])[1] || '';
+    if (description.length > CEILING.description) out.push(`${f.skill}: its description is ${description.length} characters, over the ${CEILING.description} the Agent Skills spec allows`);
+    if (!/^disable-model-invocation:\s*true\s*$/m.test(text)) out.push(`${f.skill}: no disable-model-invocation: true, so Claude Code lists it on every turn and can start it by itself`);
+    if (!/^\s*allow_implicit_invocation:\s*false\s*$/m.test(readIf(path.join(dir, f.skill, 'agents/openai.yaml')))) {
+      out.push(`${f.skill}: no agents/openai.yaml with allow_implicit_invocation: false, so Codex can start it by itself`);
+    }
+  }
+  return out;
+}
+
+// ---------- the rules each skill and AGENTS.md hold: a snapshot, so a change never quietly drops one ----------
+// its commands (the script and its subcommand), its numbered steps' titles (a skill's bold ones, AGENTS.md's headings) and
+// the files it points to. tests/evals/skill-rules.json holds them; a change that differs fails until the snapshot is
+// written again on purpose (--rules --update), in the same commit, where the review sees what went and what came
+const RULES = path.join(__dirname, 'skill-rules.json');
+const ruleFiles = () => [...skillFiles().map(f => [`skills/${f.name}`, f.file]),
+  ['AGENTS.md', path.join(TEMPLATE, 'AGENTS.md')], ['expo/AGENTS.md', path.join(KIT, 'stacks/react-native/expo/AGENTS.md')]];
+function rulesOf(text) {
+  const items = new Set();
+  for (const m of text.matchAll(/\b(node|sh) scripts\/amk\/([\w.-]+)(?: ([a-z][\w-]*))?/g)) items.add(`command: ${m[1]} scripts/amk/${m[2]}${m[3] ? ` ${m[3]}` : ''}`);
+  for (const m of text.matchAll(/^\s*\d+\.\s+\*\*(.+?)\*\*|^#{2,}\s+(.+)$/gm)) items.add(`step: ${(m[1] || m[2]).trim().replace(/\s+/g, ' ').slice(0, 100)}`);
+  for (const m of text.matchAll(/`((?:\.{0,2}[\w-]*\/)?(?:docs|specs|\.maestro|\.agents|\.github|\.amk|scripts|release-notes)\/[^\s`<>]*|\.amk-[\w-]+|AGENTS\.md|[\w-]+\.md)`/g)) items.add(`file: ${m[1]}`);
+  return [...items].sort();
+}
+const currentRules = () => Object.fromEntries(ruleFiles().map(([name, file]) => [name, rulesOf(fs.readFileSync(file, 'utf8'))]));
+// what differs from the snapshot: dropped items first
+function ruleChanges(now = currentRules(), then = JSON.parse(readIf(RULES) || '{}')) {
+  const out = [];
+  for (const name of [...new Set([...Object.keys(then), ...Object.keys(now)])].sort()) {
+    const was = new Set(then[name] || []), is = new Set(now[name] || []);
+    const gone = [...was].filter(x => !is.has(x)), added = [...is].filter(x => !was.has(x));
+    if (!now[name]) out.push(`${name}: the whole file is gone`);
+    else for (const x of gone) out.push(`${name}: drops ${x}`);
+    if (!then[name]) out.push(`${name}: new, not in the snapshot`);
+    else for (const x of added) out.push(`${name}: adds ${x}`);
+  }
+  return out.sort((a, b) => Number(/ adds |: new,/.test(a)) - Number(/ adds |: new,/.test(b)));
+}
 
 // ---------- a run's events ----------
 // stream-json lines: the tool calls (name, input, result, error), the final text, and the run's totals
@@ -191,7 +251,7 @@ function report(results, before) {
     `Passed ${results.filter(r => r.passed).length} of ${results.length}. By skill: ${skills.join(', ')}`].join('\n');
 }
 
-module.exports = { skillSizes, budgets, budgetProblems, parseStream, assertScratch, previous, report, PREFIX, MARK };
+module.exports = { skillSizes, sizeProblems, measure, CEILING, rulesOf, currentRules, ruleChanges, RULES, parseStream, assertScratch, previous, report, PREFIX, MARK };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
@@ -201,10 +261,17 @@ if (require.main === module) {
     for (const c of cases) console.log(`${c.name} (${c.skill}): ${c.about}`);
     process.exit(0);
   }
+  if (args.includes('--rules') && args.includes('--update')) {
+    fs.writeFileSync(RULES, `${JSON.stringify(currentRules(), null, 2)}\n`);
+    console.log(`Rules snapshot written: ${path.relative(KIT, RULES)} (commit it with the change)`);
+    process.exit(0);
+  }
   const sizes = skillSizes();
-  const problems = budgetProblems(sizes, budgets());
-  console.log(problems.length ? `Skill budgets:\n${problems.map(p => `  ✗ ${p}`).join('\n')}` : 'Skill budgets: every skill is within its budget');
-  if (args.includes('--budgets')) process.exit(problems.length ? 1 : 0);
+  const problems = [...sizeProblems(), ...ruleChanges().map(c => `${c} (on purpose: node tests/evals/run.js --rules --update)`)];
+  const largest = Object.entries(sizes).sort((a, b) => b[1].tokens - a[1].tokens)[0];
+  console.log(problems.length ? `Skills:\n${problems.map(p => `  ✗ ${p}`).join('\n')}`
+    : `Skills: within the ceiling (${CEILING.tokens} tokens a file; the largest, ${largest[0]}, ${largest[1].tokens}), and the rules snapshot matches`);
+  if (args.includes('--budgets') || args.includes('--rules')) process.exit(problems.length ? 1 : 0);
   const wanted = opt('--case') ? opt('--case').split(',') : null;
   const chosen = cases.filter(c => !wanted || wanted.includes(c.name));
   if (wanted && chosen.length !== wanted.length) { console.error(`no such case: ${wanted.filter(w => !cases.some(c => c.name === w)).join(', ')} (see --list)`); process.exit(2); }

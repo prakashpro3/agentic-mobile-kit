@@ -19,7 +19,7 @@ Input: $ARGUMENTS (what went wrong or what the user had to correct; the error te
    2. A known error: add the error text, cause, fix and prevention to `docs/amk/known-issues.md`.
    3. Project knowledge: one line in the right `docs/amk/` file. Use `conventions.md`, `react-native.md` or `tech.md`, or `decisions.md` with the date and the reason.
    4. A workflow step: edit the skill that should have caught it.
-   5. `AGENTS.md`: only for a rule every task needs, and keep the file under 150 lines.
+   5. `AGENTS.md`: only for a rule every task needs, and keep the file under 200 lines.
 
    Make one fix in one place. Don't copy the same rule into several files.
 4. **Remove what's no longer true** in the file you touched: old versions, renamed scripts, bugs that are fixed. Check versions and paths against the repo before trusting a line.

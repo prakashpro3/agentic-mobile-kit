@@ -56,7 +56,7 @@ test('fresh install: files, filled AGENTS.md, links, hooks, scripts; no CI unles
   // the app's words, and the questions for someone else to answer
   for (const f of ['docs/amk/glossary.md', 'specs/_templates/questions.md', 'docs/amk/design-system.md', '.rulesync/subagents/m-design-reviewer.md',
     '.rulesync/subagents/m-tester.md', 'specs/_templates/test-report.md', 'scripts/amk/coverage.js', 'scripts/amk/shots.js', 'scripts/amk/redact.js',
-    'specs/_templates/plan.md', '.agents/skills/m-feature/plan.md', '.agents/skills/m-feature/build.md', '.rulesync/subagents/m-spec-writer.md']) assert.ok(fs.existsSync(path.join(dir, f)), f);
+    'specs/_templates/plan.md', '.agents/skills/m-feature/plan.md', '.agents/skills/m-feature/build.md', '.agents/skills/m-feature/finish.md', '.rulesync/subagents/m-spec-writer.md']) assert.ok(fs.existsSync(path.join(dir, f)), f);
   assert.match(read(dir, '.gitignore'), /^\.env$/m);
   assert.match(read(dir, '.gitignore'), /^\.amk\/$/m);
   assert.match(read(dir, '.gitignore'), /^\.maestro\/\.amk-\*$/m, 'the flow copies verify.sh runs for a moment');
@@ -1133,7 +1133,7 @@ test('init --new: iPad and every orientation, stricter TypeScript and "@/" impor
   assert.deepStrictEqual([expo.orientation, expo.ios], ['default', { icon: './icon.png', supportsTablet: true }]);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf8')).compilerOptions, { strict: true, paths: { '@/*': ['./src/*'] }, ...stricter });
   assert.match(fs.readFileSync(path.join(dir, 'expo-types.d.ts'), 'utf8'), /^\/\/\/ <reference types="expo\/types" \/>$/m, 'type checks pass without expo start');
-  // Expo's notes for AI tools go beside the kit's Expo rules, so AGENTS.md is the kit's alone, within 8 KB
+  // Expo's notes for AI tools go beside the kit's Expo rules, so AGENTS.md is the kit's alone, within 12 KB
   assert.ok(!fs.existsSync(path.join(dir, 'AGENTS.md')));
   assert.match(fs.readFileSync(path.join(dir, 'docs/amk/expo-template.md'), 'utf8'), /^<!-- create-expo-app's AGENTS.md[^\n]*-->\n\n# Expo\n\nUse `npx expo install`\.\n$/);
   assert.strictEqual(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');

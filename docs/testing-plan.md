@@ -106,7 +106,7 @@ Everything below is the detail.
 | Questions | Asked as selections through the tool's question tool, the recommended option first, multiple choice where several answers apply. Approvals are their own question. The numbered list stays where a tool has no question tool | Faster to answer, nothing to retype, and no answer that could be read two ways |
 | Reviewers | `team-process.md` says `team` or `solo`. A team needs another person's approval. A solo developer reviews the PR and adds the `amk-ready` label, and it merges once CI is green; a new commit removes the label | GitHub doesn't let you approve your own PR, so a team of one would never merge |
 | Open PRs and queue order | The build starts no new feature while N of its PRs (5 by default) wait for review. Its loop takes review fixes first, then bug fixes, then new features | Reviews stay manageable, stacked chains stay short, and fixes that unblock merges come first |
-| Scripts over prose | Anything a script can do is a script. Skill text stays short, under a length budget per skill that the eval suite checks | Agents follow long skill text less reliably, and a script behaves the same every time (D4) |
+| Scripts over prose | Anything a script can do is a script. Skill text stays under a ceiling from what the AI tools allow (`docs/research/platform-limits.md`), which the eval suite checks, with a snapshot of each skill's rules | Agents follow long skill text less reliably, and a script behaves the same every time (D4) |
 | Test builds | Expo: EAS Workflows' ready-made preview jobs. Bare apps and client builds: per merge to `main`, through Codemagic to Firebase App Distribution or the stores' internal testing | Reuse before writing (D9). macOS build minutes are too costly per PR |
 | Screenshot comparison | Maestro's own `assertScreenshot` first; a pinned image diff against approved screenshots kept locally where it doesn't fit | Reuse before writing (D9) |
 | Eval suite first | The kit's live checks become a scripted suite in the first release | Every later release is checked with it, and it reruns after model or tool updates |
@@ -516,7 +516,7 @@ Kit facts this starts from:
     - It runs before each release and after model or tool updates.
     - It's built first, so every later release's live checks run from it.
     - It refuses to run anywhere but a scratch app it created itself, so it can never touch a real project.
-    - It checks each skill's length against its budget (scripts over prose, in Decisions).
+    - It checks each skill's size against the ceiling the AI tools allow, and its rules against their snapshot (scripts over prose, in Decisions).
 17. **Kit updates as PRs.**
     - With `--ci github`, a weekly workflow runs `npx agentic-mobile-kit@latest sync` and opens a PR. The PR carries the release's "What changes when you update" and any conflicts to resolve.
     - It never merges.
@@ -742,7 +742,7 @@ Each release ships on its own and keeps its own docs current: both `AGENTS.md` f
 - **The check against the living spec** compares each requirement a feature modifies or removes as it was on main when the plan approved it (the last commit before the approval) with the branch it starts from. A change made by a feature it depends on is expected; any other stops it for approval again (`start` exits 4), after making its branch, so the stop is recorded in its `progress.md`.
 - **Glossary words:** `check --plan` warns about words the glossary, or the plan's new words, list under `_Not:_`. A warning only, since such a word can be right in another sense. New words go in the plan's shared design, because `docs/amk/` on the `plan` branch never reaches main, and the build adds them to the glossary with the first feature that uses them.
 - **`specs.js tests <id>` on the `plan` branch** runs in a temporary worktree of main, so a planned feature's test plan is drawn from the flows and tests as they are now, not the branch's old copies.
-- **The planning and build steps live beside the skill,** in `m-feature/plan.md` and `m-feature/build.md`, each with its own length budget, so `m-feature`'s own steps stay within theirs.
+- **The planning and build steps live beside the skill,** in `m-feature/plan.md` and `m-feature/build.md`, each checked against the same ceiling as the skill, so `m-feature`'s own steps stay within it (and `m-feature/finish.md` for its last steps).
 - **A feature still waiting on someone is held.** Its summary's `Waiting on:` line counts, not only its status: `start` doesn't take an approved feature that waits on the client, and `check --plan` flags one; `none` there builds on the working assumptions.
 - **`specs.js plan-folder` makes the second folder** to plan in while a build runs: a git worktree on the `plan` branch, with the kit's files copied in that an app keeps out of git, as a worktree holds only what git tracks.
 - **Moved to 0.11.0, with `autopilot.js`:** the open-PR limit and the first PR's review (`Open PRs before the build waits`, `First PR review`); `team-process.md`'s settings block starts with `Feature mode` alone. Merging `main` forward stays in 0.12.0.

@@ -132,3 +132,15 @@ test('with .githooks kept out of git, inactive hooks point to sync, which puts t
   const hooks = projectChecks(dir, { skipNetwork: true }).find(c => /Git hooks/.test(c.label));
   assert.deepStrictEqual([hooks.level, hooks.fix], ['fail', 'run: npx agentic-mobile-kit sync']);
 });
+
+test('AGENTS.md size: up to 200 lines and 12 KB is fine, one line or one byte more is a warning (Antigravity cuts at 24,000 bytes, Codex stops at 32 KiB)', () => {
+  const dir = installedApp();
+  init(dir, { skipGenerate: true });
+  // the kit's marker, then filler to the size tested
+  const mark = '<!-- KIT:START -->\n';
+  const size = text => { fs.writeFileSync(path.join(dir, 'AGENTS.md'), mark + text); return levelOf(projectChecks(dir, { skipNetwork: true }), /AGENTS\.md (size|is)/); };
+  assert.strictEqual(size(`${'a\n'.repeat(198)}a`), 'ok', '200 lines');
+  assert.strictEqual(size(`${'a\n'.repeat(199)}a`), 'warn', '201 lines');
+  assert.strictEqual(size('a'.repeat(12288 - Buffer.byteLength(mark))), 'ok', '12,288 bytes');
+  assert.strictEqual(size('a'.repeat(12289 - Buffer.byteLength(mark))), 'warn', '12,289 bytes');
+});

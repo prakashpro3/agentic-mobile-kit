@@ -7,13 +7,56 @@ const path = require('path');
 const tmpDir = require('./tmp');
 const evals = require('./evals/run');
 
-test('evals: every kit skill is within its length budget, and has one', () => {
-  assert.deepStrictEqual(evals.budgetProblems(evals.skillSizes(), evals.budgets()), []);
-  assert.deepStrictEqual(evals.budgetProblems({ 'm-a': 120, 'm-b': 50 }, { 'm-a': 100, 'm-c': 10 }), [
-    'm-a: 120 words, over its budget of 100: shorten it, or move steps into a script',
-    'm-b: no budget in tests/evals/budgets.json',
-    'm-c: a budget for a skill that isn\'t there',
+test('evals: every kit skill is within the ceiling the AI tools allow, none is listed or started by itself, and its rules match the snapshot', () => {
+  assert.deepStrictEqual(evals.sizeProblems(), []);
+  assert.deepStrictEqual(evals.ruleChanges(), [], 'a rule went or came: if on purpose, node tests/evals/run.js --rules --update');
+});
+
+test('evals: the ceiling: tokens, bytes and lines of each page, the description\'s length, and the settings that keep a skill out of every turn', () => {
+  const dir = tmpDir('amk-skills-');
+  const write = (f, text) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); };
+  const head = (d = 'Does a thing.') => `---\nname: m-x\ndescription: ${d}\ndisable-model-invocation: true\n---\n`;
+  const codex = 'policy:\n  allow_implicit_invocation: false\n';
+  write('m-ok/SKILL.md', `${head()}Steps.\n`);
+  write('m-ok/agents/openai.yaml', codex);
+  write('m-big/SKILL.md', `${head()}${'word '.repeat(Math.ceil(4001 * 2.89 / 5))}\n`);
+  write('m-big/agents/openai.yaml', codex);
+  write('m-big/steps.md', `${'line\n'.repeat(501)}`);
+  write('m-ok/orphan.md', 'Steps nobody points to.\n');
+  write('m-long/SKILL.md', head('x'.repeat(1025)));
+  write('m-long/agents/openai.yaml', codex);
+  write('m-loose/SKILL.md', '---\nname: m-loose\ndescription: Does a thing.\n---\nSteps.\n');
+  write('not-kit/SKILL.md', `${'word '.repeat(9000)}`);
+  const problems = evals.sizeProblems(dir);
+  assert.strictEqual(problems.length, 7, problems.join('\n'));
+  assert.match(problems.join('\n'), /^m-big: 4\d{3} tokens, over 4000 \(Claude Code keeps the first 5,000 of a skill after compaction\): move a step to a page of its own \(m-big\/<step>\.md\) and point to it from the skill, rather than trimming it$/m);
+  assert.match(problems.join('\n'), /^m-big\/steps: 502 lines, over 500: /m, 'a step page too');
+  assert.match(problems.join('\n'), /^m-ok\/orphan: its SKILL\.md doesn't point to it \(`\.agents\/skills\/m-ok\/orphan\.md`\): a page is read only when the skill says so, one level deep$/m);
+  assert.match(problems.join('\n'), /^m-big\/steps: its SKILL\.md doesn't point to it /m, 'a page the skill never names');
+  assert.match(problems.join('\n'), /^m-long: its description is 1025 characters, over the 1024 the Agent Skills spec allows$/m);
+  assert.match(problems.join('\n'), /^m-loose: no disable-model-invocation: true, so Claude Code lists it on every turn and can start it by itself$/m);
+  assert.match(problems.join('\n'), /^m-loose: no agents\/openai\.yaml with allow_implicit_invocation: false, so Codex can start it by itself$/m);
+  assert.deepStrictEqual(Object.keys(evals.skillSizes(dir)), ['m-big', 'm-big/steps', 'm-long', 'm-loose', 'm-ok', 'm-ok/orphan'], 'the kit\'s m- skills only');
+  assert.deepStrictEqual(evals.measure('ab\ncd'), { tokens: 2, bytes: 5, lines: 2 });
+});
+
+test('evals: the rules snapshot: commands, step titles and file references; a dropped one is said first, then an added one, and a whole file', () => {
+  const text = [
+    '1. **Make it fail on demand.** Run `node scripts/amk/specs.js tests <spec>` and `sh scripts/amk/verify.sh quick --related`.',
+    '2. Plain step with `docs/amk/known-issues.md`, `.amk-test` and `specs/_templates/flow.yaml`.',
+    '## Rules',
+  ].join('\n');
+  assert.deepStrictEqual(evals.rulesOf(text), [
+    'command: node scripts/amk/specs.js tests', 'command: sh scripts/amk/verify.sh quick',
+    'file: .amk-test', 'file: docs/amk/known-issues.md', 'file: specs/_templates/flow.yaml',
+    'step: Make it fail on demand.', 'step: Rules',
   ]);
+  const then = { 'skills/m-a': ['command: node scripts/amk/specs.js tests', 'step: Verify.'], 'skills/m-gone': ['step: X'] };
+  const now = { 'skills/m-a': ['command: node scripts/amk/specs.js tests', 'step: Check it.'], 'skills/m-new': ['step: Y'] };
+  assert.deepStrictEqual(evals.ruleChanges(now, then), [
+    'skills/m-a: drops step: Verify.', 'skills/m-gone: the whole file is gone', 'skills/m-a: adds step: Check it.', 'skills/m-new: new, not in the snapshot',
+  ]);
+  assert.deepStrictEqual(evals.ruleChanges(then, then), []);
 });
 
 test('evals: a run\'s stream gives its tool calls, its final text and its totals', () => {
