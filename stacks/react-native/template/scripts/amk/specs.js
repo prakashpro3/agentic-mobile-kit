@@ -356,6 +356,10 @@ function status() {
   if (!rows.length) console.log('No specs yet.');
   const w = Math.max(0, ...rows.map(r => r.name.length));
   for (const r of rows) console.log(`${r.name.padEnd(w)}  ${r.state.padEnd(32)}  ${r.tasks}  (updated ${new Date(r.updated).toISOString().slice(0, 10)})`);
+  for (const r of rows) {
+    const left = finishGaps(r.name);
+    if (left && left.length) console.log(`  ${r.name}: its tasks are all done; to finish it: ${left.join('; ')}`);
+  }
   const main = mainRef();
   for (const [id, dir] of featureFolders()) {
     if (main && isAncestor(`feature/${id}`, main)) console.log(`\nfeature/${id} is merged, and its folder beside the app can go (its build output with it): node scripts/amk/specs.js remove-worktree ${id} (${dir})`);
@@ -371,6 +375,26 @@ function status() {
   try { const stale = require('./stale-kit.js')(); if (stale) console.log(`\n! ${stale.charAt(0).toUpperCase()}${stale.slice(1)}.`); } catch {}
   planStatus();
   return 0;
+}
+
+// what's left of a feature whose tasks are all ticked, before it's finished: its test report with a verdict (m-test), its
+// requirements in the living spec (specs.js merge), its review logged in progress.md ("review (m-reviewer): …"), and for a
+// planned feature, built without approval stops, Status: done (build.md step 6). None of them waits on the user. null
+// while tasks are left; [] once nothing is. rd reads a file of the project; current lists specs/current/'s files
+function finishGaps(id, rd = read, current = () => allSpecFiles().filter(f => f.startsWith('specs/current/'))) {
+  const tasks = rd(`specs/${id}/tasks.md`) || '';
+  if (!/^\s*- \[[xX]\]/m.test(tasks) || /^\s*- \[ \]/m.test(tasks)) return null;
+  const progress = rd(`specs/${id}/progress.md`) || '';
+  const req = rd(`specs/${id}/requirements.md`) || '';
+  const gaps = [];
+  if (!/^\*\*Verdict:\*\*\s*(Ready|Not ready)/im.test(rd(`specs/${id}/test-report.md`) || '')) gaps.push('its test report, with a verdict (m-test)');
+  const merges = deltas(req).sections.some(x => x.op !== 'REMOVED' && x.blocks.length);
+  if (merges && !current().some(f => (rd(f) || '').toLowerCase().includes(`source: specs/${id.toLowerCase()}\n`))) {
+    gaps.push(`its requirements in the living spec (node scripts/amk/specs.js merge ${id}, committed)`);
+  }
+  if (!/\breview \((?:the )?m-review(?:er)?\b/i.test(progress)) gaps.push('its review (the m-reviewer subagent, or m-review), logged in progress.md: "review (m-reviewer): <its verdict>"');
+  if (/^Mode:\s*plan-all/im.test(req) && !/^Status:\s*done/im.test(progress)) gaps.push('Status: done in progress.md (build.md step 6)');
+  return gaps;
 }
 
 // the specs not done in this repository's other worktrees, and on local branches no worktree has (not merged here, and
@@ -1094,6 +1118,7 @@ function importList(file) {
 }
 
 module.exports = {
+  finishGaps,
   norm, same, stripYamlComments, scenarios, flowBlocks, blockFor, allFlows, flowsOf, tagsOf, csv, jestTests,
   // the plan, for autopilot.js
   NONE, stateOf, planRef, show, planFeatures, building, builtOn, mainRef, fetchOrigin,

@@ -114,6 +114,23 @@ if (own && !payload.stop_hook_active) {
   }
 }
 
+// a feature whose tasks are all done, not finished yet (its test report, living spec, review; a planned one marked done):
+// named once before the agent stops, as a resumed feature (m-continue) or a long session can lose the finish's steps.
+// Not while its handoff says what blocks it, nor while something the agent started still runs
+if (own && !payload.stop_hook_active && !running) {
+  const p = read(`specs/${own}/progress.md`) || '';
+  let gaps = null;
+  try {
+    const { finishGaps, NONE } = require('./specs.js');
+    const current = () => { try { return fs.readdirSync(path.join(root, 'specs', 'current')).filter(f => f.endsWith('.md')).map(f => `specs/current/${f}`); } catch { return []; } };
+    if (NONE.test((/^Blocked:\s*(.*?)\s*$/m.exec(p) || [])[1] || '')) gaps = finishGaps(own, read, current);
+  } catch {}
+  if (gaps && gaps.length) {
+    process.stderr.write(`specs/${own}'s tasks are all done, but it isn't finished: ${gaps.join('; ')}. Finish it as m-feature's finish (.agents/skills/m-feature/finish.md) or build.md step 5 says before you stop, or write what stops you under Blocked: in its progress.md.\n`);
+    process.exit(2);
+  }
+}
+
 if (progress !== null) {
   // kept for the next stop, written whole (this never fails the agent): stopping again with nothing changed is going
   // in circles, and autopilot.js starts it again from the handoff

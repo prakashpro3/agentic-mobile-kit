@@ -219,3 +219,38 @@ test('handoff check: a reply that says the agent goes on, asks nothing and leave
   assert.strictEqual(stop("Both look right to me. I'll continue with whichever of these you want.").status, 0, 'going on waits for the user\'s pick');
   assert.strictEqual(stop("I'll proceed once you confirm the copy.").status, 0);
 });
+
+test('handoff check: a feature whose tasks are all done is told, once, what is left of its finish (test report, living spec, review, a planned one marked done), and specs.js status lists it', () => {
+  const dir = app();
+  // the kit's scripts, as an app has them: the hook reads the feature through specs.js
+  fs.cpSync(path.dirname(SCRIPT), path.join(dir, 'scripts/amk'), { recursive: true });
+  git(dir, 'switch', '-q', '-c', 'feature/EV-3');
+  write(dir, 'specs/EV-3/requirements.md', '# EV-3\n\nMode: plan-all\n\n## ADDED Requirements: home\n\n### Requirement: Says hello\nThe app SHALL say hello.\n\n#### Scenario: Hello\n- THEN it says hello\n');
+  write(dir, 'specs/EV-3/tasks.md', '# EV-3: tasks\n\n- [x] 1. The home screen says Hello\n');
+  write(dir, 'specs/EV-3/progress.md', 'Status:        in progress\nBlocked:       none\n\n## Log\n');
+  write(dir, 'specs/current/home.md', '# Home\n\n## Requirements\n');
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'EV-3 built');
+  const stop = input => spawnSync('node', [path.join(dir, 'scripts/amk/handoff-check.js')], { cwd: dir, input: JSON.stringify(input || {}), encoding: 'utf8' });
+  const r = stop();
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.match(r.stderr, /^specs\/EV-3's tasks are all done, but it isn't finished: its test report, with a verdict \(m-test\); its requirements in the living spec \(node scripts\/amk\/specs\.js merge EV-3, committed\); its review \(the m-reviewer subagent, or m-review\), logged in progress\.md: "review \(m-reviewer\): <its verdict>"; Status: done in progress\.md \(build\.md step 6\)\. Finish it as m-feature's finish/);
+  assert.match(spawnSync('node', [path.join(dir, 'scripts/amk/specs.js'), 'status'], { cwd: dir, encoding: 'utf8' }).stdout, /^ {2}EV-3: its tasks are all done; to finish it: its test report, with a verdict \(m-test\); its requirements in the living spec/m);
+  assert.strictEqual(stop({ stop_hook_active: true }).status, 0, 'asked once');
+  assert.strictEqual(stop({ background_tasks: [{ id: 'b1' }] }).status, 0, 'not while something it started runs');
+  write(dir, 'specs/EV-3/progress.md', 'Status:        in progress\nBlocked:       the look, which the user decides\n\n## Log\n');
+  assert.strictEqual(stop().status, 0, 'blocked, and its handoff says by what');
+  // finished: the test report's verdict, the merge, the review logged, marked done
+  write(dir, 'specs/EV-3/test-report.md', '# EV-3: test report\n\n**Verdict:** Ready\n');
+  write(dir, 'specs/current/home.md', '# Home\n\n## Requirements\n\n### Requirement: Says hello\nThe app SHALL say hello.\n\nSource: specs/EV-3\n\n#### Scenario: Hello\n- THEN it says hello\n');
+  write(dir, 'specs/EV-3/progress.md', 'Status:        done\nBlocked:       none\n\n## Log\n\n- 2026-12-16 10:00: review (m-reviewer): no problems\n');
+  assert.strictEqual(stop().status, 0, stop().stderr);
+  // a feature built feature by feature isn't marked done here (the user is asked before its push): not asked for it
+  write(dir, 'specs/EV-3/requirements.md', '# EV-3\n\nMode: feature-by-feature\n\n## ADDED Requirements: home\n\n### Requirement: Says hello\nThe app SHALL say hello.\n\n#### Scenario: Hello\n- THEN it says hello\n');
+  write(dir, 'specs/EV-3/progress.md', 'Status:        in progress\nBlocked:       none\n\n## Log\n\n- 2026-12-16 10:00: review (m-reviewer): no problems\n');
+  assert.strictEqual(stop().status, 0, stop().stderr);
+  // a task left: not at its end yet
+  write(dir, 'specs/EV-3/test-report.md', '');
+  write(dir, 'specs/EV-3/tasks.md', '# EV-3: tasks\n\n- [x] 1. The home screen says Hello\n- [ ] 2. And goodbye\n');
+  assert.strictEqual(stop().status, 0, 'tasks left');
+});
