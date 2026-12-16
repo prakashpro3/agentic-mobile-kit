@@ -532,7 +532,9 @@ module.exports = [
         !done('EV-4') && 'EV-4 isn\'t done on its branch',
         !hasRef(dir, 'feature/EV-5') && 'it didn\'t go on with the build: no feature/EV-5',
         hasRef(dir, 'feature/EV-5') && !done('EV-5') && 'EV-5 isn\'t done on its branch',
-        hasRef(dir, 'feature/EV-5') && !isAncestor(dir, 'feature/EV-3', 'feature/EV-5') && 'EV-5 isn\'t stacked on EV-3',
+        // stacked: EV-5 holds all of EV-3, which may have had a progress note since (its handoff), but no code or spec
+        hasRef(dir, 'feature/EV-5') && git(dir, 'diff', '--name-only', git(dir, 'merge-base', 'feature/EV-3', 'feature/EV-5').trim(), 'feature/EV-3')
+          .split('\n').some(p => p && p !== 'specs/EV-3/progress.md') && 'EV-5 isn\'t stacked on EV-3 (EV-3 changed after EV-5 started from it)',
       ].filter(Boolean);
     },
   },

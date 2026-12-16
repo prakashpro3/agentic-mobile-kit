@@ -57,7 +57,9 @@ function approve(dir, id) {
 // a session as the test plays it: what the agent does on the feature's branch, and what the tool reports
 const summary = x => ({ calls: 4, compactions: 0, tokens: 1000, costUsd: 0, result: null, final: '', errors: [], toolErrors: [], stderr: '',
   last: 'Bash sh scripts/amk/verify.sh quick --related', stalled: false, interrupted: false, code: 0, ...x });
+// as build.md step 5 finishes one: its requirements merged into the living spec on its branch, then done
 const finish = (dir, id) => {
+  if (fs.existsSync(path.join(dir, 'scripts/amk/specs.js'))) execFileSync(process.execPath, ['scripts/amk/specs.js', 'merge', id], { cwd: dir, stdio: 'ignore' });
   write(dir, `specs/${id}/progress.md`, read(dir, `specs/${id}/progress.md`).replace(/^Status:.*$/m, 'Status:        done'));
   write(dir, `src/${id}.ts`, `export const ${id} = 1;\n`);
   commit(dir, `feat: ${id}\n\nSpec: specs/${id}`);

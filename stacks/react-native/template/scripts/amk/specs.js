@@ -978,8 +978,17 @@ function start(want) {
   const waits = waitingOn(plan);
   const built = builtOn(main);
   // the build's stack: planned features done on their own branch whose PR isn't merged yet, the highest first (holding
-  // the most of the others, then the latest in the plan)
-  const stack = rows.filter(r => !built.has(r.id) && exists(`feature/${r.id}`) && /^done/i.test((building(r.id) || {}).status || ''));
+  // the most of the others, then the latest in the plan). Done means finished there too: its requirements merged into the
+  // living spec on its branch (build.md step 5), so a feature started on top of it holds all of it; one marked done before
+  // that isn't stacked on, and the features waiting on it say so
+  const finished = id => {
+    const req = show(`feature/${id}`, `specs/${id}/requirements.md`);
+    const merges = req && deltas(req).sections.some(x => x.op !== 'REMOVED' && x.blocks.length);
+    return !merges || Boolean(git('grep', '-l', '-E', `^Source:[[:space:]]*specs/${id}([[:space:]]|$)`, `feature/${id}`, '--', 'specs/current/'));
+  };
+  const done = rows.filter(r => !built.has(r.id) && exists(`feature/${r.id}`) && /^done/i.test((building(r.id) || {}).status || ''));
+  const stack = done.filter(r => finished(r.id));
+  const unfinished = new Set(done.filter(r => !stack.includes(r)).map(r => r.id));
   const holds = (a, b) => isAncestor(`feature/${b}`, `feature/${a}`);
   const high = stack.map((r, i) => ({ r, i, n: stack.filter(o => o !== r && holds(r.id, o.id)).length })).sort((a, b) => b.n - a.n || b.i - a.i).map(x => x.r);
   // where a feature starts: the highest branch of the stack that holds the dependencies it has there, or main
@@ -994,6 +1003,8 @@ function start(want) {
     if (b) return `taken: ${b.branch}, ${b.status}${b.blocked ? `; blocked: ${b.blocked}` : ''}`;
     if (r.word !== 'approved') return r.status || 'no status';
     if (waits.has(r.id)) return `approved, but waits on ${waits.get(r.id)}`;
+    const early = r.deps.filter(d => unfinished.has(d));
+    if (early.length) return `waits for ${early.join(', ')} to finish: marked done on ${early.map(d => `feature/${d}`).join(', ')}, but its requirements aren't in the living spec there yet (build.md step 5: node scripts/amk/specs.js merge ${early[0]}, committed on its branch)`;
     const missing = r.deps.filter(d => !built.has(d) && !stack.some(o => o.id === d));
     if (missing.length) return `waits for ${missing.join(', ')}`;
     return baseFor(r) ? null : `waits for ${r.deps.join(', ')} to be merged: no one branch holds them all`;

@@ -128,6 +128,15 @@ test('start: the next ready feature, its spec as approved (not a later draft), s
     write(dir, `specs/${id}/progress.md`, read(dir, `specs/${id}/progress.md`).replace(/^Status:.*$/m, 'Status:        done'));
     commit(dir, `${id} done`);
   }
+  // a marked done before its finish step (its requirements not in the living spec on its branch yet): b doesn't start on
+  // top of it, and says what a still needs
+  const early = run(dir, 'start');
+  assert.strictEqual(early.code, 3, early.out);
+  assert.match(early.out, /^ {2}b: waits for a to finish: marked done on feature\/a, but its requirements aren't in the living spec there yet \(build\.md step 5: node scripts\/amk\/specs\.js merge a, committed on its branch\)$/m);
+  // finished: merged into the living spec on its branch
+  git(dir, 'switch', '-q', 'feature/a');
+  assert.strictEqual(run(dir, 'merge', 'a').code, 0);
+  commit(dir, 'docs(spec): a merged into the living spec');
   const three = run(dir, 'start');
   assert.strictEqual(three.code, 0, three.out);
   assert.match(three.out, /Started b on feature\/b, from feature\/a \(its PR's base\)/, 'the branch that holds its dependency, though c is later');
