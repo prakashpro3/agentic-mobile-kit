@@ -22,5 +22,5 @@ Input: $ARGUMENTS (a spec ID, or empty).
 
    Use only what the files and git say: what isn't recorded, say it's unknown, never guessed.
 5. **Wait for the user to confirm** (unattended, nobody will: go on). Then:
-   - **A spec with `Mode: plan-all`,** approved in the plan: once each one's `Blocked:` is settled with the user (in one round), go on as `build.md` says from where it stopped, through its last step (marked done), with no stops but its own. A paused build (step 2) then goes on from `build.md`'s step 1 until nothing is ready, unless a handoff's Notes say `Build: --one`.
+   - **A spec with `Mode: plan-all`,** approved in the plan: once each one's `Blocked:` is settled with the user (in one round), read `.agents/skills/m-feature/build.md` and go on as it says from where it stopped, through its last step (marked done), with no stops but its own. A paused build (step 2) then goes on from `build.md`'s step 1 until nothing is ready, unless a handoff's Notes say `Build: --one`.
    - **Otherwise,** continue with the next unchecked task (one with `after:` once those are ticked; one without, in list order), following `m-feature` step 4 (one task at a time, real check output, commit, update `progress.md`).

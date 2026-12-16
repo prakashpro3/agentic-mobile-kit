@@ -12,7 +12,7 @@ Input: $ARGUMENTS (the change in a sentence or two, or a task link plus pasted d
 
 ## 1. Check that it's small
 
-A small change adjusts behavior the app already has, in a few files: a text, a limit, a validation rule, a style, a small UX tweak. It's too big for this workflow if it needs a new screen, a new dependency, a new API call, a data migration, native code (`.kt`, `.swift`) or native files (`Info.plist`, `AndroidManifest.xml`, `build.gradle`, `Podfile`): then suggest `m-feature` and stop. If the app doesn't do what it should, it's a bug: suggest `m-bugfix`. If the change is unclear, ask one question at a time.
+A small change adjusts behavior the app already has, in a few files: a text, a limit, a validation rule, a style, a small UX tweak. It's too big for this workflow if it needs a new screen, a new dependency, a new API call, a data migration, native code (`.kt`, `.swift`) or native files (`Info.plist`, `AndroidManifest.xml`, `build.gradle`, `Podfile`): then suggest `m-feature` and stop. If the app doesn't do what it should, it's a bug: suggest `m-bugfix`. If the change is unclear, ask in rounds (`AGENTS.md`).
 
 ## 2. Find everything it touches
 
@@ -35,7 +35,7 @@ Show in one message:
 
 If no requirement changes, as with a pure style change, skip the spec files (steps 1, 5 and 6 below).
 
-1. Pick an ID: the task's ID if it has one, otherwise `YYYYMMDD-<slug>`. Write `specs/<id>/requirements.md` with a title, a one-line goal and only the requirements that change, under `## MODIFIED Requirements: <area>` (or ADDED or REMOVED; the format is in `specs/current/README.md`). Run `node scripts/amk/specs.js check specs/<id>/requirements.md`.
+1. A change to a feature whose spec is still open (`node scripts/amk/specs.js status` lists it in progress, not merged into `specs/current/`) goes into that spec, not a new one: its requirements under `## Changes after approval` when they were approved (with the user's approval, a question of its own), its tasks and its `progress.md`; then go on from step 2. Otherwise, pick an ID: the task's ID if it has one, otherwise `YYYYMMDD-<slug>`. Write `specs/<id>/requirements.md` with a title, a one-line goal and only the requirements that change, under `## MODIFIED Requirements: <area>` (or ADDED or REMOVED; the format is in `specs/current/README.md`). Run `node scripts/amk/specs.js check specs/<id>/requirements.md`.
 2. Change the code, and add or update a test where logic changed. A text it adds or changes, in an app with language files, goes into each language's file and `specs/<id>/translations.md`, as the React Native rules file `AGENTS.md` names says (Texts in several languages).
 3. Run `sh scripts/amk/verify.sh quick` and show its output.
 4. For a visible change, write `.maestro/<id>.yaml` (`node scripts/amk/specs.js flow <id>` starts it from `specs/_templates/flow.yaml`): open the changed screen and take a screenshot. Then follow `.agents/skills/m-test/SKILL.md` for `<id> --changed`, which checks it on the devices with the flows of the area it changes and writes the test report. Off a Mac it checks Android only: say that iOS still needs checking on a Mac.
@@ -47,4 +47,4 @@ If the change turns out bigger than it looked, stop and suggest `m-feature`, car
 
 ## 5. Commit
 
-Commit the code, `specs/<id>/`, `specs/current/` and the docs together, with a clear message ending in `Spec: specs/<id>`. Ask before pushing. Then open a pull request that starts with the requirement change and shows the evidence.
+Commit the code, `specs/<id>/`, `specs/current/` and the docs together, with a clear message ending in `Spec: specs/<id>`. Ask before pushing, a question of its own: "commit" isn't a yes to push. Then open a pull request that starts with the requirement change and shows the evidence.
