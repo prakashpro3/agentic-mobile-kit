@@ -16,7 +16,8 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const json = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
-const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+// (the native one: on Windows it also spells out a short 8.3 name, C:\\Users\\RUNNER~1, as git writes it in full)
+const real = p => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 const within = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 
 // a background session in the repository dir is in: { main, linked, allowed } (allowed: worktree.bgIsolation "none", so

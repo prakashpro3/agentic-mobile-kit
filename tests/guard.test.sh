@@ -120,7 +120,8 @@ t 0 '{"tool_input":{"command":"echo hi > notes.txt"}}' "outside a background ses
 # a Claude Code background session kept out of the checkout it started in (issue #22): Claude Code refuses its edits
 # there, and the shell doesn't make them instead. In a worktree (the kit's beside the app, Claude Code's inside it),
 # outside the project, or once the user lets background sessions edit it, it does
-b=$(mktemp -d) && b=$(cd "$b" && pwd -P) && mkdir -p "$b/main" "$b/job/tmp" "$b/home" && git -C "$b/main" init -q \
+# (in Git Bash, the Windows form of its path, C:/…, as Claude Code gives a hook there)
+b=$(mktemp -d) && b=$(cd "$b" && { pwd -W 2> /dev/null || pwd -P; }) && mkdir -p "$b/main" "$b/job/tmp" "$b/home" && git -C "$b/main" init -q \
   && git -C "$b/main" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init \
   && git -C "$b/main" worktree add -q "$b/wt" -b wt && git -C "$b/main" worktree add -q "$b/main/.claude/worktrees/x" -b x
 k() {
