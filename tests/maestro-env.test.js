@@ -53,6 +53,12 @@ test('maestro-env.sh in a git worktree: the main checkout\'s .maestro/.env.local
   fs.writeFileSync(path.join(wt, '.maestro/.env.local'), 'MAESTRO_EMAIL=wt@example.com\n');
   assert.strictEqual(run(wt).stdout, '[wt@example.com][1234]', 'its own first, then the main checkout\'s');
   assert.strictEqual(run(dir).stdout, '[main@example.com][1234]', 'the main checkout reads its own once');
+  // a file that lacks a key a flow uses (a flow copied from one with a second account): named, not left to type "undefined"
+  fs.writeFileSync(path.join(dir, '.maestro/client.yaml'), 'appId: x\n---\n# ${MAESTRO_IN_A_COMMENT}\n- inputText: ${MAESTRO_CLIENT_EMAIL}\n');
+  const lacks = run(dir);
+  assert.match(lacks.stderr, /the flows use MAESTRO_CLIENT_EMAIL, which \.maestro\/\.env\.local doesn't set, nor the shell: add each there as a KEY=value line/);
+  assert.doesNotMatch(lacks.stderr, /IN_A_COMMENT/);
+  fs.unlinkSync(path.join(dir, '.maestro/client.yaml'));
   // not in git: only its own folder, never the one above
   const loose = path.join(tmpDir('amk-maestro-env-loose-'), 'app');
   fs.mkdirSync(path.join(loose, '.maestro'), { recursive: true });

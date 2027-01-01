@@ -6,6 +6,14 @@ const path = require('path');
 // the project this script is in (scripts/amk/): the agent may have moved into a subfolder
 const root = path.join(__dirname, '..', '..');
 
+// a git worktree made without the kit's files the main checkout keeps out of git (Claude Code's EnterWorktree): copied in
+// before its first command, so its git hooks run and the skills' links resolve (specs.js kit-files)
+try {
+  if (fs.statSync(path.join(root, '.git')).isFile() && !(fs.existsSync(path.join(root, '.githooks')) && fs.existsSync(path.join(root, '.agents')))) {
+    require('./specs.js').kitFilesHere(root);
+  }
+} catch {}
+
 let payload;
 const raw = fs.readFileSync(0, 'utf8');
 try { payload = JSON.parse(raw); } catch { payload = { command: raw }; }
@@ -68,7 +76,10 @@ function parts(c) {
   return out.map(s => s.trim()).filter(Boolean).map(s => {
     const words = s.replace(/\u0000\d+\u0000/g, '').split(/\s+/).filter(w => !/^\w+=/.test(w)).map(w => w.replace(/^['"]|['"]$/g, ''));
     const fed = [...s.matchAll(/\u0000(\d+)\u0000/g)].map(m => bodies[m[1]]);
-    return { text: s.replace(/\u0000\d+\u0000/g, ''), first: path.basename(words[0] || ''), second: words[1] || '', fed };
+    // git's subcommand comes after its options: git -C <folder> check-ignore, git -c <setting> commit
+    let at = 1;
+    while (path.basename(words[0] || '') === 'git' && /^-/.test(words[at] || '')) at += /^-[Cc]$/.test(words[at]) ? 2 : 1;
+    return { text: s.replace(/\u0000\d+\u0000/g, ''), first: path.basename(words[0] || ''), second: words[at] || '', fed };
   });
 }
 // what only searches or prints: its quoted text isn't run, unless the command also hands text to a shell, or runs
@@ -91,10 +102,12 @@ const withoutPattern = t => {
   const drop = e >= 0 ? e + 1 : words.findIndex((w, i) => i >= at && !w.startsWith('-'));
   return words.filter((w, i) => i !== drop && !(e >= 0 && /^--regexp=/.test(w))).join(' ');
 };
+// the statement a part is in: its pipeline, between ; && || and line ends (the whole command when quotes hide where)
+const statementOf = (c, p) => c.split(/;|&&|\|\||\n/).find(s => s.includes(p.text)) || c;
 // a part's text where the rules apply: without a search's patterns (or, for secret files, a look whether one is there,
 // and the pattern a search looks for), a commit's message, a pull request's or issue's title and body, or a data heredoc
 function checked(c, p, reading = false) {
-  const plain = !RUNS.test(c) && !NESTED.test(p.text);
+  const plain = !RUNS.test(statementOf(c, p)) && !NESTED.test(p.text);
   if (plain && !reading && (TEXT.test(p.first) || (p.first === 'git' && p.second === 'grep'))) return '';
   if (plain && reading && (EXISTS.test(p.first) || (p.first === 'git' && /^(check-ignore|ls-files)$/.test(p.second)))) return '';
   const runs = !plain;
@@ -140,13 +153,23 @@ for (const c of commands) {
       else block(`destructive command: ${c}${inMessage}`);
     }
   }
+  // device work around verify.sh: it takes no device lock (so it collides with another check on that device) and leaves
+  // no evidence or report. Claude Code asks the developer, who may have asked for it by hand
+  const hand = parts(c).find(p => {
+    const t = checked(c, p);
+    return (p.first === 'maestro' && /\stest\b/.test(t)) || p.first === 'maestro-runner' || /\b(?:react-native|expo)\s+start\b/.test(t)
+      || (p.first === 'adb' && /\bshell\s+input\b/.test(t));
+  });
+  if (hand) asks.push(`${c.trim()}\nIt runs device work around verify.sh: no device lock, so it can collide with another check on that device, and no evidence or report. The project's rules (AGENTS.md) say device work goes through verify.sh (--flow <file>, --debug; setup in .amk-test): approve it only if the user asked for it by hand.`);
   if (discards(c, true)) {
     block(`this throws away work that can't be brought back (uncommitted changes, stashes or unmerged commits): ${c}\n`
       + `Ask the user first, or keep the work: git stash, or a commit. To undo your own edit to a file: git checkout -- <that file>.${inMessage}`);
   }
   // a stash: Claude Code asks the developer, who knows whether it's still wanted (often the agent's own, for a moment)
   if (discards(c)) asks.push(`${c.trim()}\nIt deletes a stash for good: what's in it can't be brought back. The project's rules (AGENTS.md) say to ask first: approve it only if you meant to.`);
-  if (parts(c).some(p => secret(checked(c, p, true)))) block(`shell access to a secret file: ${c}`);
+  if (parts(c).some(p => secret(checked(c, p, true)))) {
+    block(`shell access to a secret file: ${c}\n(Only naming it in text you write, such as a comment in a flow? Write that file with the edit tool, or with cat > <file> <<'EOF', which the guard reads as data.)`);
+  }
 }
 for (const p of paths) {
   if (secret(p)) block(`access to a secret file: ${p}`);

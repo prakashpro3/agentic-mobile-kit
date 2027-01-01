@@ -254,3 +254,24 @@ test('handoff check: a feature whose tasks are all done is told, once, what is l
   write(dir, 'specs/EV-3/tasks.md', '# EV-3: tasks\n\n- [x] 1. The home screen says Hello\n- [ ] 2. And goodbye\n');
   assert.strictEqual(stop().status, 0, 'tasks left');
 });
+
+test('handoff check: "tell me when …, and I\'ll continue" and a "needs input:" line wait for the user; code another session changed before this turn isn\'t asked about', () => {
+  const dir = app();
+  fs.cpSync(path.dirname(SCRIPT), path.join(dir, 'scripts/amk'), { recursive: true });
+  const stop = (said, more = {}) => spawnSync('node', [path.join(dir, 'scripts/amk/handoff-check.js')], { cwd: dir, encoding: 'utf8',
+    input: JSON.stringify({ hook_event_name: 'Stop', last_assistant_message: said, background_tasks: [], ...more }) });
+  assert.strictEqual(stop("Tell me when you're logged in and I'll continue from there.").status, 0);
+  assert.strictEqual(stop("I'll continue with the flows.\nneeds input: log in on the emulator").status, 0);
+  // another session's uncommitted code, older than this turn's first message: this turn changed none of it
+  write(dir, 'specs/20261016-x/progress.md', IN_PROGRESS);
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'spec');
+  write(dir, 'src/App.tsx', 'export const other = 1;\n');
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(path.join(dir, 'src/App.tsx'), old, old);
+  const log = path.join(tmpDir('amk-handoff-log-'), 'transcript.jsonl');
+  fs.writeFileSync(log, `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'What does the report screen show?' } })}\n`);
+  assert.strictEqual(stop('It shows the last 30 days.', { transcript_path: log }).status, 0, 'a question answered: not this turn\'s code');
+  fs.utimesSync(path.join(dir, 'src/App.tsx'), new Date(), new Date());
+  assert.strictEqual(stop('Done.', { transcript_path: log }).status, 2, 'changed in this turn: asked');
+});

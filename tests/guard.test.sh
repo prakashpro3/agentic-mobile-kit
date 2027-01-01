@@ -95,7 +95,24 @@ s 2 '{"tool_input":{"command":"cat config/token.json"}}' ".amk-secrets: a listed
 s 2 '{"tool_input":{"file_path":"/repo/secrets/play.json"}}' ".amk-secrets: a file in a listed folder"
 s 0 '{"tool_input":{"command":"cat config/app.json"}}' ".amk-secrets: other files allowed"
 s 2 '{"tool_input":{"command":"cat ../config/token.json"}}' ".amk-secrets: from a subfolder" android
+# a look whether it's there, in a command that later runs a script, or with git -C; but not text handed to a shell
+s 0 '{"tool_input":{"command":"git check-ignore config/token.json; sh scripts/amk/verify.sh quick"}}' ".amk-secrets: check-ignore, then a script"
+s 0 '{"tool_input":{"command":"git -C . check-ignore config/token.json"}}' ".amk-secrets: git -C . check-ignore"
+s 2 '{"tool_input":{"command":"echo cat config/token.json | sh"}}' ".amk-secrets: its name piped into a shell"
+s 2 '{"tool_input":{"command":"git -C . show HEAD:config/token.json"}}' ".amk-secrets: git -C . show"
 rm -r "$d"
+# device work around verify.sh (no device lock, no evidence): Claude Code asks, the others block; verify.sh's own passes
+for c in 'maestro --device emulator-5554 test .maestro/a.yaml' 'npx react-native start --reset-cache' 'adb -s emulator-5554 shell input tap 10 20' \
+  'maestro-runner --platform ios test x.yaml' 'npx expo start'; do
+  t 2 "{\"tool_input\":{\"command\":\"$c\"}}" "device work by hand: $c"
+done
+for c in 'sh scripts/amk/verify.sh android --flow .maestro/a.yaml --debug' 'adb devices' 'maestro --version' 'yarn test'; do
+  t 0 "{\"tool_input\":{\"command\":\"$c\"}}" "allowed: $c"
+done
+r=$(printf '%s' '{"tool_input":{"command":"maestro test .maestro/a.yaml"}}' | CLAUDECODE=1 node scripts/amk/guard.js 2>&1)
+case $r in *'"permissionDecision":"ask"'*'device work around verify.sh'*) echo "ok   Claude Code asks about a flow run by hand" ;; *) echo "FAIL ask for a hand-run flow: $r"; fails=$((fails + 1)) ;; esac
+r=$(printf '%s' '{"tool_input":{"command":"cat .maestro/.env.local"}}' | node scripts/amk/guard.js 2>&1)
+case $r in *'Write that file with the edit tool'*) echo "ok   a blocked secret file says how to only name it in text" ;; *) echo "FAIL secret-file hint: $r"; fails=$((fails + 1)) ;; esac
 # letting background sessions edit the checkout is the user's to run, in any session
 t 2 '{"tool_input":{"command":"node scripts/amk/bg-session.js allow"}}' "bg-session.js allow: the user's to run"
 t 0 '{"tool_input":{"command":"node scripts/amk/bg-session.js"}}' "bg-session.js: says where this session can edit"

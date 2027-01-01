@@ -19,6 +19,31 @@ const sh = cmd => { try { return execSync(cmd, { cwd: root, encoding: 'utf8', st
 let payload = {};
 try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch {}
 const unattended = Boolean(process.env.AMK_AUTOPILOT);
+// the end of this session's log (Claude Code's transcript), parsed, newest first: up to its last 4 MB
+const recent = (() => {
+  const f = payload.transcript_path;
+  if (!f) return [];
+  try {
+    const { Buffer } = require('buffer');
+    const size = fs.statSync(f).size;
+    const len = Math.min(size, 4 * 2 ** 20);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(f, 'r');
+    fs.readSync(fd, buf, 0, len, size - len);
+    fs.closeSync(fd);
+    return buf.toString('utf8').split('\n').reverse().map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+})();
+// when this turn began: the user's last message (not a background job's news). A code change older than that isn't
+// this turn's: another session's in the same folder, or the developer's own
+const turnStart = (() => {
+  for (const e of recent) {
+    if (e.type !== 'user' || e.isMeta || e.isSidechain) continue;
+    const c = e.message && e.message.content;
+    if (typeof c === 'string' ? !/^\s*<task-notification/.test(c) : Array.isArray(c) && c.some(b => b.type === 'text')) return Date.parse(e.timestamp) || 0;
+  }
+  return 0;
+})();
 
 // a spec counts only when its handoff says "Status: in progress" (not done, not an untouched template copy)
 const inProgress = d => {
@@ -34,13 +59,18 @@ const own = feature ? ((() => { try { return fs.readdirSync(path.join(root, 'spe
   .find(d => d.toLowerCase() === feature.toLowerCase() && read(`specs/${d}/progress.md`) !== null) || null) : null;
 
 if (payload.hook_event_name === 'SessionStart') {
-  const id = own || working[0];
+  // this branch's feature, else the one in progress this session's log names last (the summary names it): another
+  // session may be working on one in this folder too
+  const text = recent.map(e => JSON.stringify((e.message && e.message.content) || e.summary || '')).join('\n');
+  const named = working.filter(w => text.includes(w)).sort((a, b) => text.indexOf(a) - text.indexOf(b))[0];
+  const id = own || named || working[0];
   if (!id) process.exit(0);
+  const whose = own || named || working.length < 2 ? '' : ` (one of ${working.length} in progress in this folder, maybe another session's: check it's yours)`;
   const p = read(`specs/${id}/progress.md`) || '';
   const handoff = (/^## Handoff[\s\S]*?(?=^## |(?![\s\S]))/m.exec(p) || [''])[0].trim();
   const next = ((read(`specs/${id}/tasks.md`) || '').split('\n').find(l => /^\s*- \[ \]/.test(l)) || 'none left').trim();
   const done = (/^## Definition of done\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(read('AGENTS.md') || '') || [])[1] || '';
-  console.log([`After the compaction, from the files as they are now. The work in progress: specs/${id}.`, '', handoff, '',
+  console.log([`After the compaction, from the files as they are now. The work in progress: specs/${id}${whose}.`, '', handoff, '',
     `Its next task (specs/${id}/tasks.md): ${next}`, ...(done.trim() ? ['', `Definition of done (AGENTS.md):${done.replace(/\s+$/, '')}`] : []),
     ...(unattended ? ['', 'Nobody is watching this build: record a blocked question under Blocked: in its progress.md instead of asking one.'] : [])].join('\n'));
   process.exit(0);
@@ -92,7 +122,9 @@ if ((working.length || progress !== null) && !payload.stop_hook_active && !runni
   const mtime = f => { try { return fs.statSync(path.join(root, f)).mtimeMs; } catch { return 0; } };
   const handoffAt = Math.max(0, ...[...working, ...(own ? [own] : [])].map(id => mtime(`specs/${id}/progress.md`)));
   const handoffUpdated = changed.some(f => /^specs\/[^/]+\/progress\.md$/.test(f)) || handoffAt > Math.max(0, ...code.map(mtime));
-  if (code.length && !handoffUpdated) {
+  // (a turn that changed none of them, one answering a question while another session works here, isn't asked)
+  const thisTurn = !turnStart || code.some(f => mtime(f) >= turnStart - 1000);
+  if (code.length && !handoffUpdated && thisTurn) {
     process.stderr.write('There are uncommitted code changes, but no specs/<id>/progress.md was updated. ' +
       'Update its handoff block (status, next step, decisions, last checks) before stopping.\n');
     process.exit(2);
@@ -168,8 +200,10 @@ if (!unattended && Array.isArray(payload.background_tasks) && !payload.backgroun
   try { asks = require('./status.js').asks(said); } catch {}
   const GOES_ON = /\b(?:I'm|I am|I'll|I will)\s+(?:now\s+)?(?:continu\w*|go(?:ing)? (?:on|ahead)|mov(?:e|ing) on|carry(?:ing)? on|keep(?:ing)? going|proceed\w*|start(?:ing)? (?:on |with )?(?:task|the next|step))\b|\bnext,? I(?:'ll| will|'m| am)\b|^\s*(?:Moving on|Continuing|Going on) (?:to|with)\b/im;
   const promise = GOES_ON.exec(said);
-  // "I'll continue with whichever of these you want", "… once you say": going on waits for the user
-  const waits = promise && /\b(whichever|when(?:ever)? you|once you|if you|after you|as soon as you)\b/i.test(said.slice(promise.index).split(/[.!?\n]/)[0]);
+  // "I'll continue with whichever of these you want", "… once you say", "Tell me when you're logged in and I'll
+  // continue": going on waits for the user, anywhere in the sentence the promise is in
+  const from = promise ? Math.max(...['.', '!', '?', '\n'].map(c => said.lastIndexOf(c, promise.index - 1))) + 1 : 0;
+  const waits = promise && /\b(whichever|when(?:ever)? you|once you|if you|after you|as soon as you|tell me when|let me know when)\b/i.test(said.slice(from).split(/[.!?\n]/)[0]);
   if (promise && !waits && asks === '') {
     process.stderr.write(`You said you go on ("${said.slice(promise.index, promise.index + 80).split('\n')[0].trim()}…"), but this reply ends your turn, and nothing you started is running to bring you back: the work waits until the user returns. Go on now, with the next step's tools. If you need the user, ask them instead.\n`);
     process.exit(2);

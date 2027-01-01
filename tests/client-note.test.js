@@ -114,6 +114,8 @@ test('client-note: never over a tagged release\'s document, nor over one saved a
   assert.strictEqual(run(dir, 'docx', '2.0.0').status, 0, 'a tagged release without one yet');
   r = run(dir, 'docx', '2.0.0');
   assert.strictEqual(r.status, 1);
-  assert.match(r.stderr, /belongs to release 2\.0\.0, which is tagged/);
+  assert.match(r.stderr, /belongs to release 2\.0\.0, which is tagged: it stays as it is\. Only if that release never shipped .*docx 2\.0\.0 --again/);
+  // tagged, never shipped, released again (m-release): made again with --again
+  assert.strictEqual(run(dir, 'docx', '2.0.0', '--again').status, 0);
   assert.strictEqual(run(dir, 'docx', '9.9.9').status, 2);
 });

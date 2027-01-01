@@ -31,6 +31,8 @@
 //                                             as the user chose: without either it says to ask), on a feature branch
 //                                             not merged into main yet when there is one (the one you're on, else the
 //                                             newest: part 1 of a feature split in parts), so it has that code; else main
+//   node scripts/amk/specs.js kit-files        in a git worktree made without them (Claude Code's EnterWorktree), the kit's
+//                                             files the main checkout keeps out of git, copied in: its hooks, skills
 //   node scripts/amk/specs.js import <file>    a CSV export (a spreadsheet saved as CSV) or a Trello board's JSON export,
 //                                             a line per row or open card, as outside text to plan from
 // A requirement is "### Requirement: <name>", a sentence with SHALL or MUST, and at least one
@@ -92,7 +94,10 @@ function flowBlocks(text) {
   return out;
 }
 // the block that checks scenario n (its number in its own spec) named name: by number, else by name
-const blockFor = (bs, n, name) => (n && bs.find(b => b.n === n)) || bs.find(b => same(b.name, name));
+// a block named as the scenario: the same name, or one holding the other when the shorter has three words or more (a
+// block "Save" in another flow doesn't check "a photo whose save fails …")
+const near = (a, b) => { const [x, y] = [norm(a || ''), norm(b || '')].sort((p, q) => p.length - q.length); return Boolean(x) && (x === y || (x.split(' ').length >= 3 && y.includes(x))); };
+const blockFor = (bs, n, name) => (n && bs.find(b => b.n === n)) || bs.find(b => near(b.name, name));
 // the flows verify.sh runs (not the copies it makes for a moment, .amk-*), and a spec's: those named <id>…
 const allFlows = (dir = '.maestro') => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /\.ya?ml$/.test(f) && !f.startsWith('.amk-')).sort() : []);
 // and the flows of an app's other flavors or schemes, in a folder of their own (.maestro/manager/), as manager/<file>
@@ -305,6 +310,12 @@ function merge(given) {
       const found = blocks(a.lines).find(x => key(x.name) === key(b.name));
       if (s.op === 'ADDED') {
         if (found && normalize(found.lines) === normalize(b.lines)) { notes.push(`"${b.name}" is already in ${target}`); continue; }
+        // this spec's own, merged before and changed after its approval (Changes after approval): merged again
+        if (found && found.lines.some(l => l.trim().toLowerCase() === `source: specs/${id}`.toLowerCase())) {
+          a.lines.splice(found.start, found.end - found.start, ...withSource(b, id));
+          a.counts.changed++;
+          continue;
+        }
         if (found) { errors.push(`"${b.name}" already exists in ${target}: list it under MODIFIED instead`); continue; }
         while (a.lines.length && a.lines[a.lines.length - 1].trim() === '') a.lines.pop();
         a.lines.push('', ...withSource(b, id));
@@ -357,12 +368,16 @@ function status() {
   }).sort((a, b) => b.updated - a.updated);
   if (!rows.length) console.log('No specs yet.');
   const w = Math.max(0, ...rows.map(r => r.name.length));
-  for (const r of rows) console.log(`${r.name.padEnd(w)}  ${r.state.padEnd(32)}  ${r.tasks}  (updated ${new Date(r.updated).toISOString().slice(0, 10)})`);
+  // (a status written as a sentence, cut to fit its column)
+  const cut = t => (t.length > 60 ? `${t.slice(0, 59)}…` : t);
+  for (const r of rows) console.log(`${r.name.padEnd(w)}  ${cut(r.state).padEnd(32)}  ${r.tasks}  (updated ${new Date(r.updated).toISOString().slice(0, 10)})`);
+  const main = mainRef();
   for (const r of rows) {
+    // not one done and on the main branch already: it finished long ago, whatever its files kept
+    if (/^Status:\s*done/im.test(read(`specs/${r.name}/progress.md`) || '') && main && show(main, `specs/${r.name}/progress.md`) !== null) continue;
     const left = finishGaps(r.name);
     if (left && left.length) console.log(`  ${r.name}: its tasks are all done; to finish it: ${left.join('; ')}`);
   }
-  const main = mainRef();
   for (const [id, dir] of featureFolders()) {
     if (main && isAncestor(`feature/${id}`, main)) console.log(`\nfeature/${id} is merged, and its folder beside the app can go (its build output with it): node scripts/amk/specs.js remove-worktree ${id} (${dir})`);
   }
@@ -448,12 +463,13 @@ const areasNow = () => (fs.existsSync('specs/current') ? fs.readdirSync('specs/c
 const livingReqs = areas => areas.flatMap(area => blocks((read(`specs/current/${area}.md`) || '').split('\n')).map(b => ({
   area, name: b.name, source: (/^Source:\s*specs\/([^\s/]+)/m.exec(b.lines.join('\n')) || [])[1] || null, scenarios: scenarios(b.lines.join('\n')),
 })));
-// the app's Jest tests, it() and test(), whose titles name the scenario they check
+// the app's Jest tests, it() and test() (and describe() around them, and it.each(table)(title)), whose titles name the
+// scenario they check
 function jestTests() {
   let files = [];
   try { files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 28 }).split('\n'); } catch {}
   return files.filter(f => /(^|\/)__tests__\/.+\.[jt]sx?$|\.(test|spec)\.[jt]sx?$/.test(f) && !/(^|\/)node_modules\//.test(f))
-    .flatMap(f => [...(read(f) || '').matchAll(/\b(?:it|test)(?:\.(?:only|skip|concurrent|failing))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)].map(m => ({ file: f, title: m[2] })));
+    .flatMap(f => [...(read(f) || '').matchAll(/\b(?:describe|it|test)(?:\.(?:only|skip|concurrent|failing))?(?:\.each\s*(?:\((?:[^()]|\([^()]*\))*\)|`[^`]*`))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)].map(m => ({ file: f, title: m[2] })));
 }
 
 function tests(id) {
@@ -506,10 +522,19 @@ function tests(id) {
     const name = /[a-z0-9]/i.test(b.name) ? b.name : (specScenarios(s).find(x => x.n === b.n) || {}).name;
     return name && !now.some(n => same(n, name));
   }).map(b => `${b.flow}:${b.line} # Scenario${b.n ? ` ${b.n}` : ''}: ${b.name}`)))]);
-  say(`Flows no spec links to${id ? ' (add the names of those this change touches to --spec)' : ''}:`, flows.filter(f => !ids.some(s => f.toLowerCase().startsWith(s.toLowerCase())))
+  say(`Flows no spec links to${id ? ' (add the names of those this change touches to --spec)' : ''}:`, flows.filter(f => !ids.some(s => path.basename(f).toLowerCase().startsWith(s.toLowerCase())))
     .map(f => { const t = tagsOf(read(`.maestro/${f}`) || ''); return `.maestro/${f}${t.length ? ` (tags: ${t.join(', ')})` : ''}`; }));
   const list = run.filter(s => s === id || flowsOf(s, flows).length);
-  console.log(`\nRun them: sh scripts/amk/verify.sh all ${id ? `--spec ${list.join(',')}${list.length > 1 ? ` --label ${id}` : ''}` : '--label release'}`);
+  // --spec looks only in .maestro/ itself: a flow in a folder of its own (.maestro/mock/) runs with --flow; with no flow at
+  // all, a device run would only open the app
+  const found = list.flatMap(s => flowsOf(s, flows));
+  const nested = found.filter(f => f.includes('/'));
+  if (id && !found.length) {
+    console.log(`\nNo flow checks ${id} yet, so a device run would only open the app: write .maestro/${id}.yaml (node scripts/amk/specs.js flow ${id}), or list in the test report the steps checked by hand.`);
+    return 0;
+  }
+  if (!id || found.length > nested.length) console.log(`\nRun them: sh scripts/amk/verify.sh all ${id ? `--spec ${list.join(',')}${list.length > 1 ? ` --label ${id}` : ''}` : '--label release'}`);
+  for (const f of nested) console.log(`${found.length > nested.length ? 'And' : '\nRun'} .maestro/${f}, in a folder --spec doesn't look in: sh scripts/amk/verify.sh all --flow .maestro/${f}${id ? ` --label ${id}` : ''} (a flavor's or scheme's folder: --flavor or --scheme with its name instead)`);
   return 0;
 }
 
@@ -817,7 +842,8 @@ function testsOnMain(id) {
 const KIT_FOLDERS = ['.agents', '.claude', '.codex', '.antigravity', '.githooks', '.rulesync', 'rulesync.jsonc', '.kiro', '.cursor', '.opencode'];
 // the kit's files git doesn't track in folder top (a team that keeps .rulesync/ or .githooks/ out of git), copied into dir
 function copyKitFiles(top, dir) {
-  const files = (git('-C', top, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...KIT_FOLDERS) || '').split('\n').filter(Boolean);
+  // (not a repository inside them: a git worktree in .claude/worktrees/, which git lists as its folder)
+  const files = (git('-C', top, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...KIT_FOLDERS) || '').split('\n').filter(f => f && !f.endsWith('/'));
   const missed = [];
   for (const f of files) {
     const from = path.join(top, f);
@@ -831,6 +857,18 @@ function copyKitFiles(top, dir) {
   // the version they're at, as sync records it
   try { fs.mkdirSync(path.join(dir, '.amk'), { recursive: true }); fs.copyFileSync(path.join(top, '.amk', 'kit-version'), path.join(dir, '.amk', 'kit-version')); } catch {}
   return { files, missed };
+}
+
+// a git worktree made without the kit (Claude Code's EnterWorktree in .claude/worktrees/, a git worktree add) has none of
+// the kit's files an app keeps out of git: git then runs none of its hooks there (it looks for core.hooksPath .githooks in
+// the worktree), and the skills' links to each other don't resolve. Copied in from the main checkout, once
+function kitFilesHere(top = git('rev-parse', '--show-toplevel')) {
+  if (!top) return null;
+  const main = (/^worktree (.+)$/m.exec(git('-C', top, 'worktree', 'list', '--porcelain') || '') || [])[1];
+  const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  if (!main || real(main) === real(top)) return null;
+  if (!['.githooks', '.agents'].some(f => fs.existsSync(path.join(main, f)) && !fs.existsSync(path.join(top, f)))) return null;
+  return copyKitFiles(main, top);
 }
 
 // the files git ignores that an app's folder often needs to build and run, and which may hold secrets: listed, never read
@@ -877,26 +915,50 @@ function branchWorktree(id) {
   try { fs.rmdirSync(path.join(top, 'specs', id)); } catch {}
   if (how[0] === '--no-track') { const here = process.cwd(); process.chdir(dir); logStart(id, startLine(how[4])); process.chdir(here); }
   const { files, missed } = copyKitFiles(home, dir);
-  const local = (git('-C', home, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...LOCAL_FILES) || '').split('\n')
-    .filter(f => f && !/\.(example|sample|template)$/.test(f));
+  // glob pathspecs (a * stays within a folder), files only (not a Swift package's checkout, a repository of its own), no
+  // build output; and the files .amk-secrets lists, by name (never read)
+  const secrets = (read(path.join(home, '.amk-secrets')) || '').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  const local = (git('-C', home, 'ls-files', '--others', '--ignored', '--exclude-standard', '--', ...LOCAL_FILES.map(f => `:(glob)${f}`), ...secrets) || '').split('\n')
+    .filter(f => f && !f.endsWith('/') && !/\.(example|sample|template)$/.test(f) && !/(^|\/)(DerivedData|build|Pods|node_modules)\//.test(f));
   console.log(`${dir}: ${name} is built there${how[0] === '--no-track' ? `, started from ${how[4]}` : ''}${files.length ? `, with the ${files.length - missed.length} kit file(s) git doesn't track` : ''}${draft.length ? ', and the spec\'s draft' : ''}.`);
   if (missed.length) console.log(`  not copied (copy them by hand): ${missed.join(', ')}`);
   if (local.length) console.log(`  Files git ignores that the app has here, which the kit doesn't read or copy (they may hold secrets): copy the ones it needs yourself:\n${local.map(f => `    ! cp ${path.join(home, f)} ${path.join(dir, f)}`).join('\n')}`);
   console.log(`  ${next()} When its pull request has merged: node scripts/amk/specs.js remove-worktree ${id}, from ${home}.`);
+  diskNote(dir);
   return 0;
+}
+
+// a folder beside the app builds its own iOS and Android apps, some 20 GB on top of the main checkout's: said when the
+// disk hasn't that to spare, before a build runs out of it halfway
+function diskNote(dir) {
+  let free;
+  try { const s = fs.statfsSync(dir); free = Math.floor(s.bavail * s.bsize / 2 ** 30); } catch { return; }
+  if (/^\d+$/.test(process.env.AMK_DISK_GB || '')) free = Number(process.env.AMK_DISK_GB);
+  if (free < 25) console.log(`  Only ${free} GB of disk is free: this folder builds its own iOS and Android apps, about 20 GB on top of the main checkout's. Free some (Xcode's DerivedData, simulators and emulators you don't use, Gradle's caches), or build in one folder at a time.`);
 }
 
 // a feature's folder beside the app, once it's done with: git worktree remove, which refuses while it has changes or
 // files git doesn't know (its build output, which git ignores, goes with it)
 function removeWorktree(id) {
-  const dir = featureFolders().get(id);
-  if (!dir) { console.error(`No folder of this repository is on feature/${id}.`); return 1; }
+  // on feature/<id>, or at ../<app>-<id> when it has moved to another branch (a release branch made there)
+  const home = appFolder() || git('rev-parse', '--show-toplevel') || '.';
+  const at = path.join(path.dirname(home), `${path.basename(home)}-${id}`);
+  const listed = (git('worktree', 'list', '--porcelain') || '').split('\n').filter(l => l.startsWith('worktree ')).map(l => l.slice(9));
+  const dir = featureFolders().get(id) || listed.find(d => path.resolve(d) === path.resolve(at));
+  if (!dir) { console.error(`No folder of this repository is on feature/${id}, nor at ${at}.`); return 1; }
+  // its evidence (the test report cites .amk/evidence/<id>/), which git ignores and the removal would take with it
+  const kept = fs.existsSync(path.join(dir, '.amk/evidence')) ? fs.readdirSync(path.join(dir, '.amk/evidence')).filter(e => e.toLowerCase().startsWith(id.toLowerCase())) : [];
+  for (const e of kept) fs.cpSync(path.join(dir, '.amk/evidence', e), path.join(home, '.amk/evidence', e), { recursive: true });
+  // Xcode's own build folder for it (when it was opened in Xcode, to archive), outside the folder: named, not removed
+  const derived = path.join(os.homedir(), 'Library/Developer/Xcode/DerivedData');
+  const xcode = fs.existsSync(derived) ? fs.readdirSync(derived).filter(d => (read(path.join(derived, d, 'info.plist')) || '').includes(`${dir}/`)).map(d => path.join(derived, d)) : [];
   try { execFileSync('git', ['worktree', 'remove', dir], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) {
     console.error(`${dir} stays: ${String(e.stderr || e.message).trim().split('\n').pop()} Commit or push what's there first; to drop it anyway: git worktree remove --force ${dir}`);
     return 1;
   }
   const merged = mainRef() && isAncestor(`feature/${id}`, mainRef());
-  console.log(`${dir}: removed, with its build output.${merged ? ` feature/${id} is merged: git branch -d feature/${id} deletes it too.` : ''}`);
+  console.log(`${dir}: removed, with its build output.${kept.length ? ` Its evidence is kept in ${path.join(home, '.amk/evidence')}/ (${kept.join(', ')}).` : ''}${merged ? ` feature/${id} is merged: git branch -d feature/${id} deletes it too.` : ''}`);
+  if (xcode.length) console.log(`  Xcode's build folder for it stays, outside it (${xcode.join(', ')}): delete it in Finder, or with Xcode's Settings > Locations > Derived Data.`);
   return 0;
 }
 
@@ -1120,7 +1182,7 @@ function importList(file) {
 }
 
 module.exports = {
-  finishGaps,
+  finishGaps, kitFilesHere,
   norm, same, stripYamlComments, scenarios, flowBlocks, blockFor, allFlows, flowsOf, tagsOf, csv, jestTests,
   // the plan, for autopilot.js
   NONE, stateOf, planRef, show, planFeatures, building, builtOn, mainRef, fetchOrigin,
@@ -1158,6 +1220,9 @@ if (require.main === module) {
     for (const f of changedFlows()) console.log(f);
   } else if (cmd === 'branch' && args[0] && args.includes('--worktree')) {
     process.exitCode = branchWorktree(args[0]);
+  } else if (cmd === 'kit-files') {
+    const r = kitFilesHere();
+    if (r) console.log(`Copied from the main checkout ${r.files.length - r.missed.length} kit file(s) git doesn't track here (its git hooks, skills and tool settings)${r.missed.length ? `; not copied: ${r.missed.join(', ')}` : ''}.`);
   } else if (cmd === 'remove-worktree' && args[0]) {
     process.exitCode = removeWorktree(args[0]);
   } else if (cmd === 'branch' && args[0]) {

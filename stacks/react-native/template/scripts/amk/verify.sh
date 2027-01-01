@@ -217,7 +217,7 @@ case $flow in "" | /* | [A-Za-z]:/*) ;; *) flow=$root/$flow ;; esac
 # apart from the real builds', so neither build reuses the other's JavaScript
 api=real
 if [ "$mock" = 1 ]; then
-  [ -f .amk-mock ] || { echo "verify: --mock needs .amk-mock: the variables that switch this app's mock API on, a NAME=value line each (m-feature adds them with the mock mode)"; exit 2; }
+  [ -f .amk-mock ] || { echo "verify: --mock needs .amk-mock: the variables that switch this app's mock API on, a NAME=value line each, committed (docs/amk/react-native.md or expo.md, Device tests and their data)"; exit 2; }
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
     case $line in '' | '#'*) continue ;; esac
@@ -341,16 +341,30 @@ with_tags() {
       if (tags.some(s => want.includes(s))) console.log(f);
     }'
 }
+# a spec whose flows are all in a folder of their own (.maestro/mock/), which --spec doesn't look in: said before anything
+# is built, not run as a check that only opens the app
+case $mode in ios | android | all)
+  if [ -n "$spec" ] && [ -z "$flow" ] && [ "$changed" = 0 ] && [ "$failed" = 0 ] && [ -z "$tags" ] && [ -z "$(flow_files)" ]; then
+    elsewhere=$(for s in $(echo "$spec" | tr ',' ' '); do find "$root/.maestro" -mindepth 2 -iname "$s*.yaml" ! -path '*/subflows/*' ! -name '.amk-*' 2> /dev/null; done | sed "s|^$root/||")
+    if [ -n "$elsewhere" ]; then
+      echo "verify: the flows of $spec are in a folder --spec doesn't look in:" $elsewhere
+      echo "  run each with --flow <file> (a flavor's or scheme's folder: --flavor or --scheme with its name)"
+      exit 1
+    fi
+  fi ;;
+esac
 
 # Xcode building or indexing the same project holds its build service: a build from here then can't start
 xcode_busy() {
   ! grep -q 'unable to initiate PIF transfer session' "$1" 2> /dev/null ||
     echo "  Xcode is building or indexing this project too: let it finish or quit it (if it stays stuck: pkill -f SWBBuildService), then run this again (docs/amk/known-issues.md)"
 }
-# a failed build's first real error lines, so its log needn't be searched: Xcode's errors (not the "failed with exit code 0"
-# ones) and missing symbols, Gradle's "What went wrong"; and a hint for a pod that targets an iOS older than Xcode supports
+# a failed build's first real error lines, so its log needn't be searched: missing symbols and the linker's first, then
+# Xcode's errors (not the "failed with exit code 0" ones, nor a line of source it echoes: "266 | completionProxy(error:"),
+# Gradle's "What went wrong"; and a hint for a pod that targets an iOS older than Xcode supports
 build_errors() {
-  { grep -E '(^|[^A-Za-z])error: |Undefined symbols|^ld: ' "$1" 2> /dev/null | grep -v -E 'with (a nonzero )?exit code 0' | head -n 3
+  { { grep -E 'Undefined symbols|^ld: |clang: error:' "$1"; grep -E '(^|[^A-Za-z])error: ' "$1"; } 2> /dev/null |
+      grep -v -E 'with (a nonzero )?exit code 0|^[[:space:]]*[0-9]+ \|' | awk '!seen[$0]++' | head -n 3
     grep -A 2 'What went wrong' "$1" 2> /dev/null | grep -v -E 'What went wrong|^--$' | head -n 2; } | cut -c1-220 | sed 's/^[[:space:]]*/  /'
   if grep -q -E "IPHONEOS_DEPLOYMENT_TARGET'? is set to" "$1" 2> /dev/null; then
     echo "  a pod targets an iOS version older than this Xcode supports: a post_install step in the Podfile that raises the pods' IPHONEOS_DEPLOYMENT_TARGET to the app's fixes it (the Podfile is the team's: ask first)"
@@ -382,6 +396,15 @@ held=""
 lock_path() { echo "$locks/$(printf %s "$1" | tr -c 'A-Za-z0-9._-' _)"; }
 # whether a Maestro run started outside the kit is using device $1 (its command line names the device)
 maestro_on() { ps -ax -o command 2> /dev/null | grep -E -- "--(device|udid)[ =]$1( |$)" | grep -q maestro; }
+# waits while another Maestro run is using device $2 (AMK_DEVICE_WAIT minutes at most), and remembers it did ($1 names the
+# screen in the message)
+foreign_wait() {
+  maestro_on "$2" || return 0
+  foreign=1
+  echo "  $1: another Maestro run (not this check's) is using $2 and knocked flow $name out: waiting for it to end"
+  n=0
+  while maestro_on "$2" && [ "$n" -lt $(( ${AMK_DEVICE_WAIT:-30} * 6 )) ]; do n=$((n + 1)); sleep 10; done
+}
 # claims $1 for this run; with a device ID in $2, also when no other Maestro run is using that device
 claim() {
   l=$(lock_path "$1")
@@ -393,6 +416,8 @@ claim() {
   fi
   owner=$(sed -n 1p "$l/owner" 2> /dev/null || true)
   [ "$owner" != "$$" ] || return 0 # this run holds it already
+  # one made by hand (its first line no process ID: a session's own Maestro run) holds for two hours, then counts as left
+  case $owner in *[!0-9]*) [ -n "$(find "$l" -maxdepth 0 -mmin +120 2> /dev/null)" ] || return 1 ;; esac
   # its run ended, or was stopped before it could say who it was
   if { [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; } || { [ -z "$owner" ] && [ -n "$(find "$l" -maxdepth 0 -mmin +1 2> /dev/null)" ]; }; then
     rm -f "$l/owner"
@@ -469,8 +494,10 @@ put_back() {
   for p in $1; do
     d=${p#?:} d=${d%%=*}
     case $p in
-      m:*) [ -L "$root/node_modules" ] || { rm -rf "$root/node_modules" && ln -s "${p#*=}" "$root/node_modules"; }
-        rm -rf "$root/.amk/node_modules-copy" ;;
+      m:*) if [ ! -L "$root/node_modules" ]; then
+          mkdir -p "$root/.amk/old/$me" && mv "$root/node_modules" "$root/.amk/old/$me/node_modules" && ln -s "${p#*=}" "$root/node_modules"
+        fi
+        rm -rf "$root/.amk/copy" "$root/.amk/old/$me" ;;
       a:*) "$adb" -s "$d" shell settings put system font_scale "${p#*=}" > /dev/null 2>&1 || true ;;
       i:*) xcrun simctl ui "$d" content_size "${p#*=}" > /dev/null 2>&1 || true ;;
       n:*) "$adb" -s "$d" shell cmd uimode night "${p#*=}" > /dev/null 2>&1 || true ;;
@@ -522,9 +549,10 @@ sdk_dir() {
   echo "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$default_sdk}}"
 }
 # what a run that was stopped (killed) left changed: its device settings go back now; a node_modules it swapped for a
-# copy stays (it may have been installed into since), with the command that puts the link back. Stopped before the copy
-# took node_modules' place, it left none: the link goes back. A copy it didn't finish goes
-rm -rf "$root/.amk/node_modules-copy"
+# copy stays (it may have been installed into since), with the command that puts the link back; one it was removing
+# (no .bin left) goes, and the link comes back. Stopped before the copy took node_modules' place, it left none: the link
+# goes back. A copy it didn't finish goes, and one it was removing (under the name copies had before too)
+rm -rf "$root/.amk/node_modules-copy" "$root/.amk/copy" "$root/.amk/old"
 for f in "$root"/.amk/put-back/*; do
   [ -f "$f" ] || continue
   ! kill -0 "${f##*/}" 2> /dev/null || continue
@@ -533,6 +561,9 @@ for f in "$root"/.amk/put-back/*; do
   put_back "$(echo "$left" | grep -v '^m:' || true)"
   for p in $(echo "$left" | grep '^m:' || true); do
     if [ ! -e node_modules ] && [ ! -L node_modules ]; then ln -s "${p#*=}" node_modules && echo "verify: a run that was stopped left no node_modules: linked to ${p#*=} again"
+    elif [ ! -L node_modules ] && [ ! -d node_modules/.bin ]; then
+      mkdir -p .amk/old/$me && mv node_modules .amk/old/$me/ && ln -s "${p#*=}" node_modules && rm -rf .amk/old/$me &&
+        echo "verify: a run that was stopped left node_modules half removed: linked to ${p#*=} again"
     elif [ ! -L node_modules ]; then echo "verify: a run that was stopped left node_modules a copy of ${p#*=}; to link it again: rm -rf node_modules, then ln -s ${p#*=} node_modules"; fi
   done
   rm -f "$f"
@@ -633,7 +664,13 @@ debug_app() {
     echo "$1: the debug build on $2 is current: no build, the flows load the latest JavaScript from Metro"
   else
     if [ "$1" = android ]; then
-      out=$("$adb" -s "$2" install -r -t "$art" 2>&1) || { echo "$1: the debug build didn't install on $2: $(printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1)"; return 1; }
+      out=$("$adb" -s "$2" install -r -t "$art" 2>&1) || case "$2 $out" in
+        emulator-*INSTALL_FAILED_UPDATE_INCOMPATIBLE* | emulator-*"signatures do not match"*)
+          echo "android: $2 had the app signed with another key (a release check build): removing it there (an emulator) and installing the debug build"
+          "$adb" -s "$2" uninstall "$debug_id" > /dev/null 2>&1 || true
+          out=$("$adb" -s "$2" install -r -t "$art" 2>&1) || { echo "$1: the debug build didn't install on $2: $(printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1)"; return 1; } ;;
+        *) echo "$1: the debug build didn't install on $2: $(printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1)"; return 1 ;;
+      esac
     else
       xcrun simctl bootstatus "$2" -b > /dev/null
       xcrun simctl install "$2" "$art" || { echo "ios: the debug build didn't install on $2"; return 1; }
@@ -679,8 +716,8 @@ deps_copy() {
   # the link comes back at the end, or with the next run when this one is stopped; the copy takes node_modules' place
   # only once it's complete, so a stopped copy never leaves a node_modules that looks whole
   keep_back "m:node_modules=$link"
-  tmp="$root/.amk/node_modules-copy"
-  mkdir -p "$root/.amk" && rm -rf "$tmp"
+  tmp="$root/.amk/copy/node_modules"
+  mkdir -p "$root/.amk/copy" && rm -rf "$tmp"
   case $(uname -s) in Darwin) cp -cR "$from" "$tmp" 2> /dev/null ;; *) cp -al "$from" "$tmp" 2> /dev/null ;; esac ||
     { rm -rf "$tmp"; cp -R "$from" "$tmp"; } || { rm -rf "$tmp"; return 1; }
   rm node_modules && mv "$tmp" node_modules
@@ -920,6 +957,7 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
   if [ -z "$files" ]; then
     [ -z "$tags" ] || echo "  $1: no flow has the tag $tags, so this is a check that the app opens"
     [ "$changed" = 0 ] || [ -n "$spec" ] || echo "  $1: no flow reaches what this branch changed, so this is a check that the app opens"
+    [ -z "$spec" ] || [ -n "$flow" ] || echo "  $1: no flow is named after $spec, so this is a check that the app opens"
     # launchApp returns before the app has drawn, and a splash screen stays up until the JavaScript has loaded:
     # a fixed wait (for text that never appears), then for the screen to settle, so the screenshot shows the app
     printf 'appId: %s\n---\n- launchApp\n- extendedWaitUntil:\n    visible: "agentic-mobile-kit: waiting for the app to draw"\n    timeout: 5000\n    optional: true\n- waitForAnimationToEnd\n- takeScreenshot: smoke-launch\n' "$3" > "$out/smoke.yaml"
@@ -961,7 +999,7 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       not_run "$1" "$name" "its reset (.amk-test reset $reset) failed: ${tc_said:-exit $tc_rc}" data
       continue
     fi
-    ok=0 why="" shot="" first="" bad="" cause="" cstep="" since=""
+    ok=0 why="" shot="" first="" bad="" cause="" cstep="" since="" foreign=""
     # an earlier run's first try, when the flow was flaky then
     [ ! -d "$evidence/maestro-logs/$1-$name-first-try" ] || rm -r "$evidence/maestro-logs/$1-$name-first-try"
     : > "$out/.flow-started"
@@ -975,12 +1013,9 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
     # (or missed it as it started, or Maestro's server on it died: an emulator under load, with other devices starting
     # or running on this machine, can drop it for a few minutes). Once it answers steadily, run it again, twice at most
     elif [ "$ok" != 0 ] && [ "${1%%-*}" = android ] && { lost_device "$out/$name.log" || grep -qs 'Broken pipe' "$out/$name.log"; }; then
-      # another Maestro run on the device (one that took no lock, or took it by hand) knocks a flow out: it ends first
-      if maestro_on "$2"; then
-        echo "  $1: another Maestro run (not this check's) is using $2 and knocked flow $name out: waiting for it to end"
-        n=0
-        while maestro_on "$2" && [ "$n" -lt $(( ${AMK_DEVICE_WAIT:-30} * 6 )) ]; do n=$((n + 1)); sleep 10; done
-      fi
+      # another Maestro run on the device (one that took no lock, or took it by hand) knocks a flow out: it ends first,
+      # before each try
+      foreign_wait "$1" "$2"
       again=0
       while [ "$ok" != 0 ] && [ "$again" -lt 2 ] && { lost_device "$out/$name.log" || grep -qs 'Broken pipe' "$out/$name.log"; }; do
         again=$((again + 1))
@@ -991,6 +1026,7 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
           break
         fi
         echo "  $1: the device went offline during flow $name; running it once more when it answers steadily"
+        foreign_wait "$1" "$2"
         steady "$2"
         ok=0
         run_flow "$1" "$2" "$3" "$f" "$name" "$4" || ok=$?
@@ -1060,6 +1096,8 @@ run_flows() { # screen device app_id orientation (PORTRAIT, or LANDSCAPE_LEFT to
       if [ -n "$bad" ]; then why="as it isn't a valid flow: $bad"; else why=$(why_failed "$2" "$name" | tr '\t' ' '); fi
       # a step the device dropped out of has no FAILED line: say so, or it reads as the flow's own failure
       case " $gone " in *" $2 "*) why="when $2 went away (adb doesn't list it any more)" ;; esac
+      [ -n "$why" ] || [ -z "$foreign" ] ||
+        why="when another Maestro run on $2 knocked it out (not this check's: one run by hand or by another session takes no device lock): run the flows only through verify.sh"
       [ -n "$why" ] || [ "${1%%-*}" != android ] || ! lost_device "$out/$name.log" ||
         why="when the device went offline, on each try (an emulator under load drops out: check again with fewer devices open)"
       [ -n "$why" ] || [ "${1%%-*}" != android ] || ! driver_lost "$out/$name.log" ||
@@ -1239,6 +1277,8 @@ quick() {
       esac
     fi
   fi
+  # a git worktree without the kit's files the main checkout keeps out of git: copied in, or git runs no kit hooks here
+  node scripts/amk/specs.js kit-files | sed 's/^/quick: /' || true
   # each one passes when the app's script passes, or when all its failures were already on the base branch. All three
   # run, so one failing doesn't hide how the others stand
   failed_checks=0
@@ -1249,13 +1289,20 @@ quick() {
   step quick tests
   node scripts/amk/baseline.js test $([ "$related" = 0 ] || echo --related) > "$evidence/test.log" 2>&1 || failed_checks=1
   if [ "$failed_checks" = 0 ]; then
-    if [ "$related" = 0 ]; then echo "quick: lint, typecheck and tests passed"; else echo "quick: lint, typecheck and the tests related to this branch's changes passed"; fi
+    # named after the checks that ran: one skipped (no such script) isn't among those that passed
+    ran=$(for c in lint typecheck test; do
+      grep -q '^skip: ' "$evidence/$c.log" 2> /dev/null && continue
+      if [ "$c" != test ]; then echo "$c"; elif [ "$related" = 0 ]; then echo tests; else echo "the tests related to this branch's changes"; fi
+    done | awk 'NF { a[++n] = $0 } END { for (i = 1; i <= n; i++) printf "%s%s", a[i], (i < n - 1 ? ", " : (i == n - 1 ? " and " : "")) }')
+    if [ -n "$ran" ]; then echo "quick: $ran passed"; else echo "quick: nothing ran (no lint, typecheck or test script)"; fi
     # what didn't run (no such script, or an Expo app without ESLint yet), and failures the base branch already had
     cat "$evidence/lint.log" "$evidence/typecheck.log" "$evidence/test.log" |
       sed -n -E -e 's/^skip: /  skipped: /p' -e 's/^(lint|typecheck|test): /  \1: /p'
   else
     echo "quick: FAILED, see the logs in ${evidence#"$root"/}"
-    cat "$evidence/lint.log" "$evidence/typecheck.log" "$evidence/test.log" 2> /dev/null | sed -n -E '/^(lint|typecheck|test): /,/^[^ ]/p' | head -n 20
+    # each check's line and the lines indented under it (the new failures, by file), nothing else of the logs
+    cat "$evidence/lint.log" "$evidence/typecheck.log" "$evidence/test.log" 2> /dev/null |
+      awk '/^(lint|typecheck|test): / { p = 1; print; next } /^[[:space:]]/ { if (p) print; next } { p = 0 }' | head -n 20
     status=1
   fi
   # React Native mistakes in the lines this branch changed (the app's rules list them): its problems fail quick, its
@@ -1306,6 +1353,13 @@ ios() {
   if [ "$build_only" = 0 ]; then
     screens=$(screens_for ios)
     [ -n "$screens" ] || { echo "ios: none of the app's screens is $only$(capped)"; return; }
+    # --debug and --installed put the app on one device: phone screens only, said before anything is built
+    if [ "$installed" = 1 ]; then
+      phones=$(echo "$screens" | grep '^phone-' || true)
+      [ -n "$phones" ] || { echo "ios: --debug and --installed check phone screens only: run without them for" $screens "(a release build)"; status=1; return; }
+      [ "$phones" = "$screens" ] || echo "ios: --debug and --installed check phone screens only; tablets need a run without them (a release build)"
+      screens=$phones
+    fi
     echo "ios: checking" $screens
     if echo "$screens" | grep -q '^phone-'; then
       take_simulator iPhone "${AMK_IOS_DEVICE:-}" || { status=1; return; }
@@ -1759,6 +1813,13 @@ android() {
     # The flows clear the app's data, so a phone plugged in over USB is used only when AMK_ANDROID_DEVICE names it
     screens=$(screens_for android)
     [ -n "$screens" ] || { echo "android: none of the app's screens is $only$(capped)"; return; }
+    # --debug and --installed put the app on one device: phone screens only, said before anything is built
+    if [ "$installed" = 1 ]; then
+      phones=$(echo "$screens" | grep '^phone-' || true)
+      [ -n "$phones" ] || { echo "android: --debug and --installed check phone screens only: run without them for" $screens "(a release build)"; status=1; return; }
+      [ "$phones" = "$screens" ] || echo "android: --debug and --installed check phone screens only; tablets need a run without them (a release build)"
+      screens=$phones
+    fi
     echo "android: checking" $screens
     avds=$("$sdk/emulator/emulator" -list-avds 2> /dev/null || true)
     if echo "$screens" | grep -q '^phone-'; then
@@ -2096,5 +2157,8 @@ case $mode in
       echo "After a fix to flows only: the same command with --failed runs those again, without a build when nothing the app is built from changed"
     fi ;;
 esac
-echo "Evidence: ${evidence#"$root"/}/ (open the screenshots: a tool saying 'passed' isn't proof)"
+case $mode in
+  quick) echo "Evidence: ${evidence#"$root"/}/ (the logs of each check)" ;;
+  *) echo "Evidence: ${evidence#"$root"/}/ (open the screenshots: a tool saying 'passed' isn't proof)" ;;
+esac
 exit $status

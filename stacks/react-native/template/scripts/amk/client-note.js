@@ -5,6 +5,7 @@
 //   node scripts/amk/client-note.js                   where this release's note is (made when it isn't there yet), and
 //                                                     what to write in it
 //   node scripts/amk/client-note.js docx [<folder>]   its Word document: release-notes/<folder>/release-note.docx
+//     --again   its version was tagged but never shipped (m-release releases it again): its document is made again
 // The folder: a version's (release-notes/1.4.0/) newer than the newest version tag (it hasn't shipped, so a change goes
 // into it), else next/, which m-release renames to the version's. The previous release's document: the newest .docx in
 // an earlier version's folder, else release-notes/template.docx, else a plain look. An earlier release's document, and
@@ -192,12 +193,12 @@ function previous(dir) {
   return fs.existsSync(t) ? t : null;
 }
 
-function docx(dir) {
+function docx(dir, again = false) {
   const md = read(path.join(dir, 'client.md'));
   if (md === null) { console.error(`${dir}/client.md isn't there: node scripts/amk/client-note.js makes it.`); return 1; }
   const out = path.join(dir, 'release-note.docx');
   if (fs.existsSync(out)) {
-    if (isVersion(path.basename(dir)) && tagged(path.basename(dir))) { console.error(`${out} belongs to release ${path.basename(dir)}, which is tagged: it stays as it is.`); return 1; }
+    if (!again && isVersion(path.basename(dir)) && tagged(path.basename(dir))) { console.error(`${out} belongs to release ${path.basename(dir)}, which is tagged: it stays as it is. Only if that release never shipped and is being released again (the user says so): docx ${path.basename(dir)} --again`); return 1; }
     if (unzip(fs.readFileSync(out)).comment !== MARK) { console.error(`${out} was changed outside the kit (saved in Word?), so it isn't made again over those changes. Move it aside or delete it (ask the user), then run this again; make later changes in client.md.`); return 1; }
   }
   const from = previous(dir);
@@ -310,9 +311,10 @@ function where() {
 }
 
 if (require.main === module) {
-  const [cmd, arg] = process.argv.slice(2);
-  if (cmd === 'docx' && (!arg || fs.existsSync(path.join(NOTES, arg)))) process.exitCode = docx(arg ? path.join(NOTES, arg) : folder());
+  const again = process.argv.includes('--again');
+  const [cmd, arg] = process.argv.slice(2).filter(a => a !== '--again');
+  if (cmd === 'docx' && (!arg || fs.existsSync(path.join(NOTES, arg)))) process.exitCode = docx(arg ? path.join(NOTES, arg) : folder(), again);
   else if (!cmd) process.exitCode = where();
-  else { console.error(`Usage: node scripts/amk/client-note.js [docx [<folder in ${NOTES}/>]]`); process.exitCode = 2; }
+  else { console.error(`Usage: node scripts/amk/client-note.js [docx [<folder in ${NOTES}/>] [--again]]`); process.exitCode = 2; }
 }
 module.exports = { zip, unzip, parse, children, imageSize, folder };

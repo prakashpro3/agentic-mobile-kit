@@ -36,6 +36,33 @@ if [ -f .amk-mock ]; then
     fi
   done < .amk-mock
 fi
+# a store build ships what's committed: a change here that isn't (a switch to a test backend, a debug flag) would ship
+# with it. The pod install's own two files aside; AMK_ALLOW_DIRTY=1 builds anyway
+if [ -z "${AMK_ALLOW_DIRTY:-}" ] && git rev-parse --git-dir > /dev/null 2>&1; then
+  dirty=$(git status --porcelain --untracked-files=no | cut -c4- | grep -v -E '^ios/Podfile\.lock$|^ios/[^/]+\.xcodeproj/project\.pbxproj$' || true)
+  if [ -n "$dirty" ]; then
+    echo "release-build: these files have changes that aren't committed, and a store build would ship them:" $dirty >&2
+    echo "  commit them, or undo them (a switch to a test backend, a debug flag), then build again. To build anyway: AMK_ALLOW_DIRTY=1" >&2
+    exit 1
+  fi
+  # the newest version tag: this commit's, or one whose version and build numbers haven't changed since (a store takes
+  # a build number once)
+  if tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2> /dev/null); then
+    if [ "$(git rev-list -n 1 "$tag")" = "$(git rev-parse HEAD)" ]; then echo "release-build: building $tag"
+    elif git diff --quiet "$tag" HEAD -- android/app/build.gradle android/app/build.gradle.kts 'ios/*.xcodeproj/project.pbxproj' app.json app.config.js app.config.ts 2> /dev/null; then
+      echo "release-build: the version and build numbers haven't changed since $tag, which was built before: a store takes a build number once. Set them first (the m-release skill does), unless this builds $tag again" >&2
+    fi
+  fi
+fi
+# a build that runs out of disk halfway wastes it: about 5 GB for an app bundle, 8 for an iOS archive
+free=$(node -e 'const s = require("fs").statfsSync("."); console.log(Math.floor(s.bavail * s.bsize / 2 ** 30))' 2> /dev/null) || free=""
+case ${AMK_DISK_GB:-x} in *[!0-9]*) ;; *) free=$AMK_DISK_GB ;; esac
+need=5
+[ "$platform" != ios ] || need=8
+if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+  echo "release-build: only $free GB of disk is free, and the build needs about $need. Free some (Xcode's DerivedData, simulators and emulators you don't use, Gradle's caches), then build again" >&2
+  exit 1
+fi
 mkdir -p "$out"
 # a git worktree's node_modules linked to the main checkout's breaks a release build (Metro doesn't follow the link): a
 # copy that shares its disk space (a clone on macOS, hard links elsewhere) for the build, and the link again after
@@ -45,13 +72,15 @@ if [ -L node_modules ]; then
   echo "release-build: node_modules links to $from, which a release build can't use: a copy sharing its disk space, for this build"
   # the link comes back after the build, stopped or not; the copy takes node_modules' place only once it's complete,
   # so a stopped copy never leaves a node_modules that looks whole
-  trap 'rm -rf .amk/node_modules-copy; [ -L node_modules ] || { rm -rf node_modules; ln -s "$link" node_modules; }' EXIT
+  # (moved aside, so the link is back at once, and removed after; under a node_modules folder of its own, which Jest and
+  # the other tools leave out)
+  trap 'rm -rf .amk/copy; [ -L node_modules ] || { mkdir -p .amk/old/$$ && mv node_modules .amk/old/$$/ && ln -s "$link" node_modules; rm -rf .amk/old/$$; }' EXIT
   trap 'exit 130' INT TERM
-  mkdir -p .amk && rm -rf .amk/node_modules-copy
-  case $(uname -s) in Darwin) cp -cR "$from" .amk/node_modules-copy 2> /dev/null ;; *) cp -al "$from" .amk/node_modules-copy 2> /dev/null ;; esac ||
-    { rm -rf .amk/node_modules-copy; cp -R "$from" .amk/node_modules-copy; }
+  mkdir -p .amk/copy && rm -rf .amk/copy/node_modules
+  case $(uname -s) in Darwin) cp -cR "$from" .amk/copy/node_modules 2> /dev/null ;; *) cp -al "$from" .amk/copy/node_modules 2> /dev/null ;; esac ||
+    { rm -rf .amk/copy/node_modules; cp -R "$from" .amk/copy/node_modules; }
   rm node_modules
-  mv .amk/node_modules-copy node_modules
+  mv .amk/copy/node_modules node_modules
 fi
 
 # secret VAR "question": read it without echo, unless it's already set
@@ -88,7 +117,14 @@ android)
   else
     set --
   fi
-  (cd android && ./gradlew "bundle${flavor}Release" "$@")
+  mkdir -p "$out"
+  # (its own exit status, through tee)
+  { rc=0; (cd android && ./gradlew "bundle${flavor}Release" "$@") || rc=$?; echo "$rc" > "$out/.gradle-status"; } 2>&1 | tee "$out/android-build.log"
+  if [ "$(cat "$out/.gradle-status")" != 0 ]; then
+    ! grep -q 'Timeout waiting to lock' "$out/android-build.log" ||
+      echo "release-build: another Gradle (often an idle daemon left by a build that failed) holds this build's lock: cd android && ./gradlew --stop, then build again" >&2
+    exit 1
+  fi
   dir=android/app/build/outputs/bundle/${target:-release}${target:+Release}
   for aab in "$dir"/*.aab; do
     signer=$(keytool -printcert -jarfile "$aab" | sed -n 's/^Owner: //p' | head -n 1)

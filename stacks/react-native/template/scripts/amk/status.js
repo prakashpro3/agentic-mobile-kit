@@ -29,10 +29,11 @@ const off = (env = process.env) => ['off', '0', 'no', 'false'].includes(String(e
 const idOf = (transcript, id) => String(id || path.basename(String(transcript || ''), '.jsonl')).replace(/[^A-Za-z0-9_-]/g, '_');
 
 // ---------- the agent, from Claude Code's session log ----------
-// the question a message ends with (its last line asking something), or an approval it asks for
+// the question a message ends with (its last line asking something), an approval it asks for, or what it waits on the
+// user for: a Claude Code background session ends such a turn with a "needs input:" line
 function asks(text) {
   const lines = String(text || '').split('\n').map(l => l.replace(/[*_`#>]/g, '').trim()).filter(Boolean);
-  return lines.filter(l => /\?$/.test(l)).pop() || lines.find(l => /\bapprov/i.test(l)) || '';
+  return lines.filter(l => /\?$/.test(l)).pop() || lines.find(l => /\bapprov/i.test(l)) || lines.find(l => /^needs input:/i.test(l)) || '';
 }
 const what = p => { const i = p.input || {}; return String(i.description || i.command || i.prompt || p.name).split('\n')[0].slice(0, 80); };
 // one record of the log: what the agent did last, and what it started in the background and hasn't heard back from

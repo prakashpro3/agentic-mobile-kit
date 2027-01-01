@@ -1456,3 +1456,15 @@ if [ "$n" -le "$DRIVER_FAILS" ]; then mkdir -p "$debug"; echo "Caused by: java.i
   assert.match(always.out, /^android: flows 0\/1 passed; 1 lost the device, /m);
   assert.doesNotMatch(always.out, /failed at a scenario step/);
 });
+
+test('verify.sh: a spec whose flows are only in a folder of their own stops before building, naming them; --installed and --debug say they check phone screens only', { skip }, () => {
+  const sub = verifyAndroid({ connected: ['emulator-5554 P35'], build: true, files: { '.maestro/mock/x1-retry.yaml': 'appId: com.example.app\n---\n- launchApp\n' },
+    args: ['android', '--flavor', 'x', '--spec', 'x1'] });
+  assert.strictEqual(sub.status, 1, sub.out);
+  assert.match(sub.out, /the flows of x1 are in a folder --spec doesn't look in: \.maestro\/mock\/x1-retry\.yaml/);
+  assert.doesNotMatch(sub.calls, /gradlew/, 'nothing built');
+  const tablets = verifyAndroid({ connected: ['emulator-5554 P35'], rotates: true, env: { FAKE_INSTALLED_ID: 'com.example.app' },
+    args: ['android', '--flavor', 'x', '--installed', '--screens', 'tablet'] });
+  assert.notStrictEqual(tablets.status, 0);
+  assert.match(tablets.out, /android: --debug and --installed check phone screens only: run without them for tablet-portrait/);
+});

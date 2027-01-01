@@ -396,6 +396,26 @@ test('release-build.sh refuses a store build while the shell switches the mock A
   assert.doesNotMatch(run({ MOCK_API: 'off' }).stderr, /mock API/, 'another value builds as usual');
 });
 
+test('release-build.sh refuses a store build with changes that aren\'t committed (a switch to a test backend), and says when the version is the last tag\'s', { skip: process.platform === 'win32' && 'sh' }, () => {
+  const dir = require('./tmp')('amk-release-dirty-');
+  const sh = c => require('child_process').spawnSync('sh', ['-c', c], { cwd: dir, encoding: 'utf8' });
+  fs.mkdirSync(path.join(dir, 'scripts/amk'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '../stacks/react-native/template/scripts/amk/release-build.sh'), path.join(dir, 'scripts/amk/release-build.sh'));
+  fs.writeFileSync(path.join(dir, 'src/config.js'), 'export const buildType = 4;\n');
+  sh('git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm a && git tag v1.0.0 && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m b');
+  fs.writeFileSync(path.join(dir, 'src/config.js'), 'export const buildType = 1;\n');
+  const run = (env = {}) => require('child_process').spawnSync('sh', ['scripts/amk/release-build.sh', 'nowhere'], { cwd: dir, encoding: 'utf8', env: { ...process.env, AMK_DISK_GB: '100', ...env } });
+  const dirty = run();
+  assert.strictEqual(dirty.status, 1);
+  assert.match(dirty.stderr, /these files have changes that aren't committed, and a store build would ship them: src\/config\.js/);
+  const anyway = run({ AMK_ALLOW_DIRTY: '1' });
+  assert.doesNotMatch(anyway.stderr, /aren't committed/);
+  sh('git checkout -- src/config.js');
+  assert.match(run().stderr, /the version and build numbers haven't changed since v1\.0\.0/);
+  assert.match(run({ AMK_DISK_GB: '2' }).stderr, /only 2 GB of disk is free/);
+});
+
 
 test('Expo: the stand-in Info.plist Expo reads an app without ios/ with (any HTTP allowed) isn\'t the app\'s; the app\'s own setting is', () => {
   const app = { name: 'Demo', version: '1.0.0' };

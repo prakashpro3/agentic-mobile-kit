@@ -19,8 +19,9 @@ const json = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch
 const real = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const within = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 
-// the checkout this session is kept out of, for the repository dir is in: { main, linked }, or null when it isn't
-function keptOut(dir = process.cwd()) {
+// a background session in the repository dir is in: { main, linked, allowed } (allowed: worktree.bgIsolation "none", so
+// it edits the checkout, which the user may be working in too), or null when it's none or was sent there from a terminal
+function background(dir = process.cwd()) {
   const job = process.env.CLAUDE_JOB_DIR;
   if (!job) return null;
   const state = json(path.join(job, 'state.json'));
@@ -31,28 +32,33 @@ function keptOut(dir = process.cwd()) {
   if (!main) return null;
   const off = s => Boolean(s && s.worktree && s.worktree.bgIsolation === 'none');
   const home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-  if ([path.join(main, '.claude/settings.json'), path.join(main, '.claude/settings.local.json'), path.join(home, 'settings.json')].some(f => off(json(f)))) return null;
-  return { main, linked };
+  const allowed = [path.join(main, '.claude/settings.json'), path.join(main, '.claude/settings.local.json'), path.join(home, 'settings.json')].some(f => off(json(f)));
+  return { main, linked, allowed };
 }
+// the checkout this session is kept out of: { main, linked }, or null when it isn't
+const keptOut = dir => { const b = background(dir); return b && !b.allowed ? b : null; };
 // a folder in the main checkout itself, not in one of its worktrees (Claude Code makes its own inside it: .claude/worktrees/)
 const inMain = (k, p) => { const f = real(p); return within(f, k.main) && !k.linked.some(l => within(f, l)); };
 
 const choices = main => [
   `Before the first change, or in the message asking to approve a plan, say so and ask the user where to work:`,
-  `- a folder of its own (Recommended): for a feature, node scripts/amk/specs.js branch <id> --worktree (beside the app); else Claude Code's EnterWorktree. Claude Code accepts edits in a git worktree. Run sh scripts/amk/worktree-setup.sh there before its first check or build;`,
+  `- a folder of its own (Recommended): for a feature, node scripts/amk/specs.js branch <id> --worktree (beside the app); else Claude Code's EnterWorktree (it starts from the remote's default branch: check that's the base you need). Claude Code accepts edits in a git worktree. Run sh scripts/amk/worktree-setup.sh there before its first check or build;`,
   `- let background sessions edit this checkout: the user types ! node scripts/amk/bg-session.js allow (it's theirs to run). Every background session in this repository then edits ${main}, where they may be working too;`,
   `- a normal session: claude in a terminal, in ${main}.`,
   `A change refused here is never made another way: not through the shell, a script or another tool.`,
 ].join('\n');
 const note = k => `This Claude Code background session is kept out of this checkout (${k.main}): Claude Code refuses edits to its files until the session moves into a git worktree, and the kit's guard refuses shell commands that change them or the branch.\n${choices(k.main)}`;
 
-// SessionStart: the note, as context for the agent, when this session is kept out of the folder it starts in
+// one allowed to edit the checkout shares it with the user: a branch either switches moves under the other
+const shared = b => `This Claude Code background session edits this checkout (${b.main}) itself (worktree.bgIsolation is "none"), where the user may be working too: a branch they switch moves under you, and yours under them. For work that changes files, recommend a folder of its own before starting (for a feature, node scripts/amk/specs.js branch <id> --worktree); before each commit, check you're still on your branch (git branch --show-current).`;
+
+// SessionStart: the note, as context for the agent, when this background session starts in the checkout itself
 function hook() {
   let p = {};
   try { p = JSON.parse(fs.readFileSync(0, 'utf8')); } catch {}
   const dir = p.cwd || process.cwd();
-  const k = keptOut(dir);
-  if (k && inMain(k, dir)) console.log(note(k));
+  const b = background(dir);
+  if (b && inMain(b, dir)) console.log(b.allowed ? shared(b) : note(b));
 }
 
 function allow(dir = process.cwd()) {
@@ -74,7 +80,7 @@ function allow(dir = process.cwd()) {
   console.log(`Background sessions now edit ${top} (worktree.bgIsolation "none" in .claude/settings.local.json). To keep them out again, remove that line.`);
 }
 
-module.exports = { keptOut, inMain, choices, note, hook };
+module.exports = { keptOut, background, inMain, choices, note, hook };
 
 if (require.main === module) {
   if (process.argv[2] === 'allow') allow();

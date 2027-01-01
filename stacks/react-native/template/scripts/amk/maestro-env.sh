@@ -27,10 +27,18 @@ done
 # a git worktree that has none reads the main checkout's test logins: said, in a run with flows, so nobody copies them
 case ${mode:-all} in ios | android | all) case $amk_from in "the main checkout's"*) echo "verify: test logins: $amk_from" ;; esac ;; esac
 # flows that use ${MAESTRO_…} values (a test login) that neither a file nor the shell (CI's secrets) sets fail at that
-# step: say why first, in a run that has flows (not quick, build, plan or approve)
-case ${mode:-all} in ios | android | all) ;; *) amk_read=1 ;; esac
-if [ -z "$amk_read" ]; then
-  amk_unset=$(grep -rhoE '\$\{MAESTRO_[A-Za-z0-9_]+' .maestro 2> /dev/null | sed 's/^..//' | sort -u | while read -r amk_key; do [ -n "$(printenv "$amk_key")" ] || printf '%s ' "$amk_key"; done)
-  [ -z "$amk_unset" ] || echo "verify.sh: the flows use ${amk_unset% }, which nothing sets: no .maestro/.env.local here${amk_main:+ or in the main checkout ($amk_main)}, and not in the shell. Steps that need them will fail" >&2
-fi
+# step, typing "undefined": say why first, in a run that has flows (not quick, build, plan or approve). Also when a file
+# was read that lacks one (a flow copied from another that uses a second account). Not a key only in a comment, nor one
+# a flow sets itself (env: in its header, or in a runFlow's)
+case ${mode:-all} in ios | android | all)
+  amk_unset=$(grep -rhE --include='*.yaml' --include='*.yml' '\$\{MAESTRO_[A-Za-z0-9_]+' .maestro 2> /dev/null | grep -v '^[[:space:]]*#' |
+    grep -oE '\$\{MAESTRO_[A-Za-z0-9_]+' | sed 's/^..//' | sort -u | while read -r amk_key; do
+      [ -n "$(printenv "$amk_key")" ] || grep -rqsE --include='*.yaml' --include='*.yml' "^[[:space:]]*$amk_key[[:space:]]*:" .maestro || printf '%s ' "$amk_key"
+    done)
+  if [ -n "$amk_unset" ] && [ -z "$amk_read" ]; then
+    echo "verify.sh: the flows use ${amk_unset% }, which nothing sets: no .maestro/.env.local here${amk_main:+ or in the main checkout ($amk_main)}, and not in the shell. Steps that need them will fail" >&2
+  elif [ -n "$amk_unset" ]; then
+    echo "verify.sh: the flows use ${amk_unset% }, which $amk_from doesn't set, nor the shell: add each there as a KEY=value line (the file stays out of git). Steps that need them will fail, typing \"undefined\"" >&2
+  fi ;;
+esac
 unset amk_file amk_line amk_key amk_value amk_main amk_read amk_unset amk_from

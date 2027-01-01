@@ -161,11 +161,20 @@ The team's test commands go in `.amk-test` at the project's root, committed, a `
 
 Each command gets `APP_ID`, `AMK_PLATFORM`, `AMK_DEVICE`, `AMK_SCREEN`, `AMK_FLOW` and the test logins (`MAESTRO_…`); its output is in the evidence folder's `test-commands.log`.
 
+A flow that needs setup the project has no command for yet gets one here: the agent proposes the line, the user decides, and it's committed. Device work never goes around `verify.sh` (Metro, Maestro, `adb` taps, device locks by hand): those runs take no device lock, so they collide with other checks on the same device, and leave no evidence or report. The same setup works with `--debug`. Notes in an AI tool's memory that say `verify.sh` can't do it date from older kit versions:
+- **A test backend set in a source file** (a `build_type`, an API address): `env:` is a small script whose `apply` changes that file and whose `revert` puts it back (`git checkout -- <file>`). Never change it by hand before a run: a commit or a store build takes it along (`release-build.sh` refuses uncommitted changes).
+- **A mock or proxy server** the flows need (a request that fails, a reply that's slow or empty): `env: apply` starts it in the background, with its process ID in `.amk/`, and `revert` stops it; `device:` forwards its port on Android (`adb -s "$AMK_DEVICE" reverse tcp:<port> tcp:<port>`).
+- **A feature kept off in release builds** (a flag such as `__DEV__`): `env: apply` turns it on for the check builds, and `revert` turns it off again.
+- **The app's own mock API**: `--mock`, with `.amk-mock` (committed, a `NAME=value` line each) holding the variables that switch it on. `release-build.sh` refuses a store build while one is set in the shell.
+
+Flows sign in with the test logins in `.maestro/.env.local` (`${MAESTRO_…}`): never ask the user to sign in by hand. `verify.sh` names a login variable a flow uses that nothing sets, before the run.
+
 After a fix to flows only, the same command with `--failed` runs only what failed, and a check whose app is built from the same files as the last check build (only flows, specs, docs or tests changed) checks that build again, without building (`AMK_REBUILD=1` builds anyway).
 
 Each run starts emulators online (Wi-Fi and data on, airplane mode off) and upright, and ends a test call left ringing before each flow. An emulator that's out of storage gets the app removed and installed again. When its snapshot keeps breaking checks, `--cold-boot` starts it without it.
 
 Write flows that don't depend on each other:
+- A spec with many scenarios: a flow file per area (`.maestro/<id>-<area>.yaml`), so one runs alone with `--flow` while it's fixed; `--spec <id>` runs them all.
 - Assert by `testID` and structure, with ids only this app has: two apps in one repository can share a `testID`.
 - Create what you assert, or name a reset.
 - Write dates relative to now (Maestro's `${…}` JavaScript).

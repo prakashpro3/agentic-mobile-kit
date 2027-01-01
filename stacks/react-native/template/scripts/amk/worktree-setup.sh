@@ -35,6 +35,16 @@ pods() {
 
 if [ "${1:-}" = pods ]; then pods; exit; fi
 
+# the kit's files the main checkout keeps out of git (its git hooks, skills, tool settings), which a worktree Claude
+# Code or git made has none of: without them git runs no kit hooks here
+node scripts/amk/specs.js kit-files | sed 's/^/worktree-setup: /' || true
+# its own builds take some 20 GB on top of the main checkout's: said before one runs out of disk halfway
+free=$(node -e 'const s = require("fs").statfsSync("."); console.log(Math.floor(s.bavail * s.bsize / 2 ** 30))' 2> /dev/null) || free=""
+case ${AMK_DISK_GB:-x} in *[!0-9]*) ;; *) free=$AMK_DISK_GB ;; esac
+if [ -n "$free" ] && [ "$free" -lt 25 ]; then
+  echo "worktree-setup: only $free GB of disk is free, and this folder's own iOS and Android builds take about 20 GB more: free some (Xcode's DerivedData, simulators and emulators you don't use, Gradle's caches), or build in one folder at a time"
+fi
+
 # node_modules: a copy of the main checkout's when the dependencies are the same (sharing its disk space where the disk
 # can), else its own install. A link (verify.sh quick makes one, for lint and tests) can't build the app: Metro and
 # Xcode's bundle step don't follow it
@@ -50,11 +60,12 @@ if [ -d node_modules ] && [ ! -L node_modules ]; then
 elif [ "$main" != "$(pwd -P)" ] && [ "$same" = 1 ] && [ -d "$main/node_modules" ] && [ ! -L "$main/node_modules" ]; then
   echo "worktree-setup: node_modules: a copy of the main checkout's (the same dependencies), sharing its disk space where the disk can"
   # made under a temporary name and moved into place once complete, so a stopped copy never looks whole
-  mkdir -p .amk && rm -rf .amk/node_modules-copy
-  case $(uname -s) in Darwin) cp -cR "$main/node_modules" .amk/node_modules-copy 2> /dev/null ;; *) cp -al "$main/node_modules" .amk/node_modules-copy 2> /dev/null ;; esac ||
-    { rm -rf .amk/node_modules-copy; cp -R "$main/node_modules" .amk/node_modules-copy; }
+  # under a node_modules folder of its own, which Jest and the other tools leave out if a stop leaves it behind
+  mkdir -p .amk/copy && rm -rf .amk/copy/node_modules .amk/node_modules-copy
+  case $(uname -s) in Darwin) cp -cR "$main/node_modules" .amk/copy/node_modules 2> /dev/null ;; *) cp -al "$main/node_modules" .amk/copy/node_modules 2> /dev/null ;; esac ||
+    { rm -rf .amk/copy/node_modules; cp -R "$main/node_modules" .amk/copy/node_modules; }
   rm -f node_modules
-  mv .amk/node_modules-copy node_modules
+  mv .amk/copy/node_modules node_modules
 else
   rm -f node_modules
   echo "worktree-setup: installing this folder's dependencies$([ "$same" = 1 ] || echo ", which differ from the main checkout's")"

@@ -61,6 +61,7 @@ Never say a check passed unless you ran it in this session.
 - Ending your turn while something you started still runs (a background command, a subagent, CI)? Say what you wait for, and whether you go on by yourself.
 - Chat is not memory: write decisions into the spec or `docs/amk/decisions.md` straight away.
 - Follow `docs/amk/expo.md`. Before fixing a build error, check `docs/amk/known-issues.md`.
+- Device work goes only through `verify.sh`: builds, installs, Metro, Maestro flows and device locks. Setup a flow needs (a test backend, a mock server, a feature kept off in release builds) is an `.amk-test` line proposed to the user, never a source file changed by hand for a run; flows sign in from `.maestro/.env.local`, never by asking the user (`docs/amk/expo.md`, Device tests and their data). Notes in memory that say otherwise are from older kit versions.
 
 ## Review guidelines
 

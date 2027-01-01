@@ -615,13 +615,19 @@ for (const id of specIds) {
   let reqText;
   try { reqText = fs.readFileSync(path.join(root, req), 'utf8'); } catch { continue; }
   const flows = ofSpec(id, flowsNow);
-  if (!flows.length || !touchedPaths.some(p => p.startsWith(`specs/${id}/`) || flows.includes(p))) continue;
+  // a spec this branch touched, with flows or without: one with none is where the gaps are largest
+  if (!touchedPaths.some(p => p.startsWith(`specs/${id}/`) || flows.includes(p))) continue;
   const now = gaps(id, reqText, Object.fromEntries(flowsNow.map(f => [f, fs.readFileSync(path.join(root, f), 'utf8')])));
   const reqThen = sha && git('show', `${sha}:./${req}`);
   if (reqThen && !flowsThen) flowsThen = Object.fromEntries((git('ls-tree', '-r', '--name-only', sha, '--', '.maestro') || '').split('\n')
     .filter(f => /\.ya?ml$/.test(f) && !path.posix.basename(f).startsWith('.amk-')).map(f => [f, git('show', `${sha}:./${f}`) || '']));
   const before = new Set(reqThen ? gaps(id, reqThen, flowsThen).map(g => g.key) : []);
-  for (const g of now) if (!before.has(g.key)) findings.push({ level: '!', message: g.message, where: g.where, spec: true });
+  const fresh = now.filter(g => !before.has(g.key));
+  // without a flow, one line for the spec, not one per scenario
+  if (!flows.length && fresh.length) {
+    const names = fresh.map(g => (/"(.+?)"/.exec(g.message) || [])[1]).filter(Boolean);
+    findings.push({ level: '!', message: `${fresh.length} scenario(s) have no check: no flow (.maestro/${id}*.yaml) and no Jest test named after them (${names.slice(0, 3).map(n => `"${n}"`).join(', ')}${names.length > 3 ? ', …' : ''}): write the flow (node scripts/amk/specs.js flow ${id}), or name Jest tests after them`, where: `specs/${id}/requirements.md`, spec: true });
+  } else for (const g of fresh) findings.push({ level: '!', message: g.message, where: g.where, spec: true });
 }
 
 // ---------- a text in every language: the language files a branch touched lack no key a sibling has ----------

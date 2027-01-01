@@ -65,6 +65,10 @@ test('allow, which the user runs, lets background sessions edit the checkout, in
   assert.strictEqual(out.status, 0, out.stderr);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(local, 'utf8')), { permissions: { allow: ['Bash(ls)'] }, worktree: { bgIsolation: 'none' } });
   assert.strictEqual(spawnSync('git', ['-C', r.main, 'check-ignore', '-q', '.claude/settings.local.json']).status, 0, 'git leaves it out');
-  assert.strictEqual(hook(r, r.main), '', 'no note once it\'s allowed');
+  // allowed, it shares the checkout with the user: told so, and to keep to its branch
+  const shared = hook(r, r.main);
+  assert.match(shared, /edits this checkout .* itself/);
+  assert.match(shared, /git branch --show-current/);
+  assert.doesNotMatch(shared, /kept out/);
   fs.rmSync(r.base, { recursive: true, force: true });
 });

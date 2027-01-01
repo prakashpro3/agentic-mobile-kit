@@ -357,3 +357,70 @@ test('flow blocks: "# Scenario 3: …" and "# Scenario: …" start a block; a co
   const flow = 'appId: x\n---\n# - The app keeps its data: clear it only for a\n#   scenario that needs a fresh install: onboarding.\n- launchApp\n# Scenario 1: Home\n- assertVisible: "Home"\n# scenario: Settings\n- tapOn: { id: "s" }\n# Scenario 3 Profile\n- assertVisible: "Me"\n# Scenario Log out works\n- tapOn: { id: "out" }\n';
   assert.deepStrictEqual(flowBlocks(flow).map(b => [b.n, b.name]), [[1, 'Home'], [0, 'Settings'], [3, 'Profile'], [0, 'Log out works']]);
 });
+
+test('a spec\'s flows in a folder --spec doesn\'t look in get --flow; no flow at all says so; merge takes a spec\'s own requirement again', () => {
+  const dir = tmpDir('amk-spec-nested-');
+  write(dir, 'specs/R-1/requirements.md', '# R-1\n\n## ADDED Requirements: reports\n\n### Requirement: Retry\nThe app SHALL retry.\n\n#### Scenario: A retry\n- GIVEN a failure\n- WHEN it opens\n- THEN it retries\n');
+  write(dir, 'specs/R-1/progress.md', 'Status: in progress — task 1 of 1\n');
+  write(dir, 'specs/N-1/requirements.md', '# N-1\n\n## ADDED Requirements: notes\n\n### Requirement: Note\nThe app SHALL note.\n\n#### Scenario: A note\n- GIVEN x\n- WHEN y\n- THEN z\n');
+  write(dir, '.maestro/mock/R-1-retry.yaml', 'appId: x\n---\n# Scenario 1: A retry\n- launchApp\n');
+  const out = run(dir, 'tests', 'R-1').out;
+  assert.doesNotMatch(out, /Flows no spec links to/, 'the flow is the spec\'s, by its file name');
+  assert.doesNotMatch(out, /--spec R-1/);
+  assert.match(out, /Run \.maestro\/mock\/R-1-retry\.yaml, in a folder --spec doesn't look in: sh scripts\/amk\/verify\.sh all --flow \.maestro\/mock\/R-1-retry\.yaml --label R-1/);
+  assert.match(run(dir, 'tests', 'N-1').out, /No flow checks N-1 yet, so a device run would only open the app: write \.maestro\/N-1\.yaml/);
+  // changed after its approval, and merged again: its own requirement is replaced, not refused
+  assert.strictEqual(run(dir, 'merge', 'R-1').code, 0);
+  write(dir, 'specs/R-1/requirements.md', read(dir, 'specs/R-1/requirements.md').replace('SHALL retry.', 'SHALL retry twice.'));
+  const again = run(dir, 'merge', 'R-1');
+  assert.strictEqual(again.code, 0, again.out);
+  assert.match(read(dir, 'specs/current/reports.md'), /SHALL retry twice\./);
+});
+
+test('a scenario\'s check: a block with a short name elsewhere isn\'t one; describe() and it.each() titles are', () => {
+  const { blockFor } = require(SCRIPT);
+  assert.strictEqual(blockFor([{ name: 'Save' }], null, 'a photo whose save fails does not block Submit'), undefined);
+  assert.ok(blockFor([{ name: 'Login works' }], null, 'login works'));
+  assert.ok(blockFor([{ name: 'a photo whose save fails' }], null, 'a photo whose save fails does not block Submit'));
+  const dir = tmpDir('amk-spec-jest-');
+  write(dir, '__tests__/a.test.js', "describe('A photo save fails', () => { it('x', () => {}); });\nit.each([[1, 2], [3, 4]])('Opened from a notification: %s', () => {});\n");
+  spawnSync('git', ['init', '-q'], { cwd: dir });
+  const titles = spawnSync(process.execPath, ['-e', `process.chdir(${JSON.stringify(dir)}); console.log(JSON.stringify(require(${JSON.stringify(SCRIPT)}).jestTests().map(t => t.title)))`], { encoding: 'utf8' }).stdout;
+  assert.deepStrictEqual(JSON.parse(titles), ['A photo save fails', 'x', 'Opened from a notification: %s']);
+});
+
+test('kit-files: a git worktree made without the kit\'s files kept out of git gets them from the main checkout, so its git hooks run; remove-worktree finds a folder that moved branch, and keeps its evidence', () => {
+  const dir = tmpDir('amk-spec-kitfiles-');
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (cwd, m) => { g(cwd, 'add', '-A'); g(cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', m); };
+  g(dir, 'init', '-q', '-b', 'main');
+  write(dir, '.gitignore', '.githooks/\n.agents/\n.claude/\n.amk/\n');
+  commit(dir, 'app');
+  write(dir, '.githooks/pre-commit', '#!/bin/sh\necho KIT-HOOK >> "$(git rev-parse --show-toplevel)/.hook-ran"\n');
+  fs.chmodSync(path.join(dir, '.githooks/pre-commit'), 0o755);
+  write(dir, '.agents/skills/m-test/SKILL.md', '# m-test\n');
+  g(dir, 'config', 'core.hooksPath', '.githooks');
+  // as Claude Code's EnterWorktree makes one: inside the checkout, with only what git tracks
+  g(dir, 'worktree', 'add', '-q', '.claude/worktrees/w', '-b', 'w');
+  const wt = path.join(dir, '.claude/worktrees/w');
+  const copied = run(wt, 'kit-files');
+  assert.match(copied.out, /^Copied from the main checkout 2 kit file\(s\) git doesn't track here/, copied.out);
+  assert.ok(fs.existsSync(path.join(wt, '.agents/skills/m-test/SKILL.md')), 'the skills\' links resolve');
+  assert.ok(!fs.existsSync(path.join(wt, '.claude/worktrees')), 'not the worktree itself');
+  if (process.platform !== 'win32') {
+    write(wt, 'a.txt', 'x\n');
+    commit(wt, 'b');
+    assert.ok(fs.existsSync(path.join(wt, '.hook-ran')), 'the kit\'s hook ran in the worktree');
+  }
+  assert.strictEqual(run(wt, 'kit-files').out, '', 'once');
+  assert.strictEqual(run(dir, 'kit-files').out, '', 'the main checkout has them');
+  // a feature's folder beside the app that moved to a release branch: found by its folder; its evidence stays
+  const beside = tmpDir.track(path.join(path.dirname(dir), `${path.basename(dir)}-F-1`));
+  g(dir, 'worktree', 'add', '-q', beside, '-b', 'release/v1.0.0');
+  write(beside, '.amk/evidence/F-1/android/shot.png', 'png');
+  const removed = run(dir, 'remove-worktree', 'F-1');
+  assert.strictEqual(removed.code, 0, removed.out);
+  assert.ok(!fs.existsSync(beside));
+  assert.ok(fs.existsSync(path.join(dir, '.amk/evidence/F-1/android/shot.png')));
+  assert.match(removed.out, /Its evidence is kept in .+ \(F-1\)/);
+});
