@@ -295,6 +295,7 @@ Defined once in `.rulesync/`; rulesync writes each tool's format.
 **`hooks.jsonc`:**
 - `preToolUse` on shell commands runs `scripts/amk/guard.js`. It applies the same deny list but also catches variants that glob rules miss, such as `rm -r -f` or chained commands (SEC-15).
 - `stop` runs `scripts/amk/handoff-check.js`. If code changed after the last handoff update, it reminds the agent to update `progress.md` first, or blocks the stop in tools that allow it (checked in P0).
+- `sessionStart` runs `handoff-check.js` after a compaction (the spec's handoff, its next task), and `scripts/amk/bg-session.js` at every start: a Claude Code background session kept out of its checkout (Claude Code refuses its edits there until it moves into a git worktree) is told so, with what to ask the user before its first change. In that session `guard.js` also refuses shell commands that change files or the branch in the checkout, and `specs.js` won't start or switch a branch there (issue #22).
 
 None of this is a security boundary. Turn on each tool's sandbox where it offers one.
 

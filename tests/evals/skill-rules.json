@@ -331,6 +331,7 @@
   "AGENTS.md": [
     "command: node scripts/amk/autopilot.js",
     "command: node scripts/amk/autopilot.js check",
+    "command: node scripts/amk/bg-session.js",
     "command: node scripts/amk/pr.js checks",
     "command: node scripts/amk/release-check.js",
     "command: node scripts/amk/rn-check.js",
@@ -371,6 +372,7 @@
   "expo/AGENTS.md": [
     "command: node scripts/amk/autopilot.js",
     "command: node scripts/amk/autopilot.js check",
+    "command: node scripts/amk/bg-session.js",
     "command: node scripts/amk/pr.js checks",
     "command: node scripts/amk/release-check.js",
     "command: node scripts/amk/rn-check.js",

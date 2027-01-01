@@ -20,6 +20,8 @@
 //                                             dependencies built or on the build's stack), or <id>. Makes feature/<id>
 //                                             from main or the top of the stack, with the spec as of its approval commit.
 //                                             Exits 3 when none is ready, 4 when the living spec changed under it
+//                                             (start and branch exit 5 in a Claude Code background session kept out of
+//                                             this checkout: scripts/amk/bg-session.js)
 //   node scripts/amk/specs.js changed-flows    the flows that reach what this branch changed since main: those using a
 //                                             testID a changed file sets (or running a subflow that does), and the flows
 //                                             changed themselves; verify.sh --changed runs them
@@ -1125,7 +1127,14 @@ module.exports = {
 };
 
 if (require.main === module) {
-  if (cmd === 'check' && args.includes('--plan')) {
+  // a Claude Code background session kept out of this checkout (bg-session.js): no branch starts or switches here
+  let bg = null;
+  if (cmd === 'start' || (cmd === 'branch' && !args.includes('--worktree'))) { try { bg = require('./bg-session.js'); } catch {} }
+  const away = bg && bg.keptOut();
+  if (away && bg.inMain(away, process.cwd())) {
+    console.error(bg.note(away));
+    process.exitCode = 5;
+  } else if (cmd === 'check' && args.includes('--plan')) {
     process.exitCode = checkPlan();
   } else if (cmd === 'check') {
     const skipDrafts = args.includes('--skip-drafts');

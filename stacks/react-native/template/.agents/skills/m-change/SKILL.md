@@ -29,7 +29,7 @@ Show in one message:
 - the tests that change: the Jest tests named after the requirement's scenarios and their blocks in `.maestro/<the spec its Source: line names>*.yaml`, and how each changes;
 - how it will be checked: a test where logic changes, and the screens on both platforms for anything visible.
 
-**Stop until the user approves.** On the main branch, suggest a new branch first.
+**Stop until the user approves.** On the main branch, suggest a new branch first. In a Claude Code background session kept out of this checkout, the same message says so and asks where to make the change (AGENTS.md).
 
 ## 4. Make it
 

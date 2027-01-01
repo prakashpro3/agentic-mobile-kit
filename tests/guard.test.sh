@@ -3,7 +3,7 @@
 # Run from the repo root: sh tests/guard.test.sh
 cd "$(dirname "$0")/../stacks/react-native/template" || exit 1
 # run inside a Claude Code session or not, the same results: Claude Code gets an approval prompt for some (below)
-unset CLAUDECODE AMK_AUTOPILOT
+unset CLAUDECODE AMK_AUTOPILOT CLAUDE_JOB_DIR
 fails=0
 t() {
   printf '%s' "$2" | node scripts/amk/guard.js > /dev/null 2>&1; r=$?
@@ -96,4 +96,53 @@ s 2 '{"tool_input":{"file_path":"/repo/secrets/play.json"}}' ".amk-secrets: a fi
 s 0 '{"tool_input":{"command":"cat config/app.json"}}' ".amk-secrets: other files allowed"
 s 2 '{"tool_input":{"command":"cat ../config/token.json"}}' ".amk-secrets: from a subfolder" android
 rm -r "$d"
+# letting background sessions edit the checkout is the user's to run, in any session
+t 2 '{"tool_input":{"command":"node scripts/amk/bg-session.js allow"}}' "bg-session.js allow: the user's to run"
+t 0 '{"tool_input":{"command":"node scripts/amk/bg-session.js"}}' "bg-session.js: says where this session can edit"
+t 0 '{"tool_input":{"command":"echo hi > notes.txt"}}' "outside a background session, a write is the guard's business no more than before"
+# a Claude Code background session kept out of the checkout it started in (issue #22): Claude Code refuses its edits
+# there, and the shell doesn't make them instead. In a worktree (the kit's beside the app, Claude Code's inside it),
+# outside the project, or once the user lets background sessions edit it, it does
+b=$(mktemp -d) && b=$(cd "$b" && pwd -P) && mkdir -p "$b/main" "$b/job/tmp" "$b/home" && git -C "$b/main" init -q \
+  && git -C "$b/main" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init \
+  && git -C "$b/main" worktree add -q "$b/wt" -b wt && git -C "$b/main" worktree add -q "$b/main/.claude/worktrees/x" -b x
+k() {
+  node -e 'console.log(JSON.stringify({ tool_name: "Bash", cwd: process.argv[1], tool_input: { command: process.argv[2] } }))' "$2" "$3" \
+    | CLAUDE_JOB_DIR="$b/job" CLAUDE_CONFIG_DIR="$b/home" node scripts/amk/guard.js > "$b/out" 2>&1; r=$?
+  if [ "$r" = "$1" ]; then echo "ok   $4"; else echo "FAIL $4 (exit $r, want $1): $(cat "$b/out")"; fails=$((fails + 1)); fi
+}
+m="$b/main"
+for c in 'echo hi > notes.txt' 'printf x >> src/a.js' "cat > src/a.js <<'EOF'
+x
+EOF" 'git switch -c change/x' 'git checkout -b fix/y' 'git -c user.name=x commit -m y' 'git stash' 'git pull' \
+  "sed -i '' 's/a/b/' src/a.js" 'sed -i.bak -e s/a/b/ src/a.js' "perl -pi -e 's/a/b/' src/a.js" 'cp $CLAUDE_JOB_DIR/tmp/a.js src/a.js' \
+  'mv a.js b.js' 'rm src/a.js' 'mkdir src/new' 'tee src/a.js < /dev/null' 'npx prettier --write src' 'yarn add lodash' \
+  "cat > \$CLAUDE_JOB_DIR/tmp/edit.py <<'EOF'
+import io
+io.open('src/a.js', 'w', encoding='utf-8').write('x')
+EOF
+python3 \$CLAUDE_JOB_DIR/tmp/edit.py" "python3 - <<'E'
+from pathlib import Path
+Path('src/a.js').write_text('x')
+E" "node -e \"require('fs').writeFileSync('a.js', 'x')\"" "T=\$CLAUDE_JOB_DIR/tmp; cd $m; echo x > a.js"; do
+  k 2 "$m" "$c" "background, in the main checkout, blocked: $(echo "$c" | head -1)"
+done
+k 2 "$b/wt" "cd $m && echo x > a.js" "background: a cd into the main checkout, blocked"
+k 2 "$b/wt" "git -C $m switch -c y" "background: git -C into the main checkout, blocked"
+for c in 'git status' 'git diff --stat' 'git stash list' 'git log -3' 'cat src/a.js' 'echo hi > /dev/null' 'ls 2>/dev/null' \
+  'echo hi > $CLAUDE_JOB_DIR/tmp/x' "cat > \"\$CLAUDE_JOB_DIR/tmp/e.py\" <<'EOF'
+print(1)
+EOF" "sed -i '' 's/a/b/' \$CLAUDE_JOB_DIR/tmp/e.py" 'cp src/a.js $CLAUDE_JOB_DIR/tmp/' 'node scripts/amk/specs.js status' \
+  'sh scripts/amk/verify.sh quick' 'grep -rn "x > y" src' "python3 -c \"print(open('a').read())\"" 'echo x > /tmp/y' \
+  "cd $b/wt; echo x > a.js" "git -C $b/wt commit -m x" 'git fetch origin'; do
+  k 0 "$m" "$c" "background, in the main checkout, allowed: $(echo "$c" | head -1)"
+done
+k 0 "$b/wt" 'echo x > a.js' "background, in a worktree beside the app: a write allowed"
+k 0 "$b/wt" 'git switch -c z' "background, in a worktree beside the app: a branch allowed"
+k 0 "$m/.claude/worktrees/x" 'echo x > a.js' "background, in Claude Code's own worktree inside the checkout: a write allowed"
+printf '{"bgIsolation":"none"}' > "$b/job/state.json"
+k 0 "$m" 'echo x > a.js' "background, sent there from a terminal (/bg: Claude Code's state says bgIsolation none): allowed"
+rm "$b/job/state.json" && mkdir -p "$m/.claude" && printf '{"worktree":{"bgIsolation":"none"}}' > "$m/.claude/settings.local.json"
+k 0 "$m" 'echo x > a.js' "background, the user let background sessions edit the checkout: allowed"
+rm -rf "$b"
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

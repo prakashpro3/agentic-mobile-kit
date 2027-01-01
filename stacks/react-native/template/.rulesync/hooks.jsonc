@@ -13,6 +13,9 @@
     "notification": [{ "command": "node -e \"const f = require('child_process').execSync('git rev-parse --show-toplevel').toString().trim() + '/scripts/amk/notify.js'; if (require('fs').existsSync(f)) require(f).hook()\"" }],
     "permissionRequest": [{ "command": "node -e \"const f = require('child_process').execSync('git rev-parse --show-toplevel').toString().trim() + '/scripts/amk/notify.js'; if (require('fs').existsSync(f)) require(f).hook()\"" }],
     // after a compaction (Claude Code, and Codex where it calls it), the spec's handoff, next task and definition of done
-    "sessionStart": [{ "matcher": "compact", "command": "node -e \"const f = require('child_process').execSync('git rev-parse --show-toplevel').toString().trim() + '/scripts/amk/handoff-check.js'; if (require('fs').existsSync(f)) require(f)\"" }]
+    // and at every start, a Claude Code background session kept out of this checkout is told so, with what to ask the
+    // user before its first change (scripts/amk/bg-session.js); any other session, nothing
+    "sessionStart": [{ "matcher": "compact", "command": "node -e \"const f = require('child_process').execSync('git rev-parse --show-toplevel').toString().trim() + '/scripts/amk/handoff-check.js'; if (require('fs').existsSync(f)) require(f)\"" },
+      { "command": "node -e \"const f = require('child_process').execSync('git rev-parse --show-toplevel').toString().trim() + '/scripts/amk/bg-session.js'; if (require('fs').existsSync(f)) require(f).hook()\"" }]
   }
 }

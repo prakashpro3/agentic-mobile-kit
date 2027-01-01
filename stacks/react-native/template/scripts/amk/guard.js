@@ -152,6 +152,69 @@ for (const p of paths) {
   if (secret(p)) block(`access to a secret file: ${p}`);
 }
 
+// letting background sessions edit the checkout is the user's choice, and theirs to run
+for (const c of commands) {
+  if (parts(c).some(p => /bg-session\.js['"]?\s+allow\b/.test(checked(c, p)))) {
+    block(`letting background sessions edit this checkout is the user's choice: ask, and if they want it, they type ! node scripts/amk/bg-session.js allow`);
+  }
+}
+
+// A Claude Code background session kept out of this checkout (scripts/amk/bg-session.js): Claude Code refuses its edits
+// here, and the shell doesn't make them instead. A command that changes files or the branch in it is refused: a write
+// into it (>, >>, tee, cp, sed -i, …), a git command that changes the branch or the files, a formatter's --write or --fix,
+// an install, code run inline or from a script outside the project that writes files. What runs in a worktree passes
+let bg = null;
+if (process.env.CLAUDE_JOB_DIR) { try { bg = require('./bg-session.js'); } catch {} }
+const away = bg && bg.keptOut(payload.cwd || process.cwd());
+if (away) {
+  const home = require('os').homedir();
+  const expand = w => w.replace(/^(['"])(.*)\1$/s, '$2').replace(/^~(?=\/|$)/, home)
+    .replace(/\$\{?(CLAUDE_JOB_DIR|TMPDIR|HOME)\}?/g, (m, v) => process.env[v] || m);
+  const CODE = /\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"](?=[rwabxt+]{1,3}['"])[rbt]*[wax+]|\.write_(?:text|bytes)\s*\(|\b(?:writeFileSync|appendFileSync|writeFile|appendFile|createWriteStream|copyFileSync|renameSync|rmSync|unlinkSync|file_put_contents)\b|\bshutil\.|\bos\.(?:rename|replace|remove|unlink)\b|\bFile\.write\b|\bIO\.write\b/;
+  for (const c of commands) {
+    let dir = payload.cwd || process.cwd();
+    const bodies = heredocs(c).bodies;
+    for (const p of parts(c)) {
+      const words = p.text.match(/"(?:[^"\\]|\\.)*"|'[^']*'|\S+/g) || [];
+      while (words.length > 1 && /^\w+=/.test(words[0])) words.shift();
+      const args = words.slice(1).map(expand);
+      if (p.first === 'cd') { dir = path.resolve(dir, args[0] || home); continue; }
+      // git's subcommand comes after its options (-C <folder> runs it there, -c <setting>)
+      let at = dir;
+      let i = 0;
+      while (p.first === 'git' && args[i] && args[i].startsWith('-')) { if (args[i] === '-C') at = path.resolve(dir, args[i + 1] || '.'); i += /^-[Cc]$/.test(args[i]) ? 2 : 1; }
+      const sub = args[i];
+      if (!bg.inMain(away, at)) continue;
+      // a file it names in this checkout: as written, or from a variable it can't follow (skipped)
+      const here = f => Boolean(f) && !f.includes('$') && bg.inMain(away, path.resolve(at, f));
+      const targets = [];
+      words.forEach((w, i) => { const m = /^(?:\d|&)?>>?(.*)$/.exec(w); if (m) targets.push(expand(m[1] || words[i + 1] || '')); });
+      const files = args.filter(a => a && !a.startsWith('-') && !/^(?:\d|&)?>/.test(a));
+      // sed and perl: the first word that isn't an option is the script, unless -e gives it (an empty word: sed -i '' on a Mac)
+      const edited = () => { const out = []; let script = true;
+        for (let i = 0; i < args.length; i++) {
+          if (/^(-e|--expression|-f|--file)$/.test(args[i])) { script = false; i++; } else if (/^-[a-zA-Z]*e$/.test(args[i]) && p.first === 'perl') { script = false; i++; } else if (!args[i].startsWith('-') && args[i]) { if (script) script = false; else out.push(args[i]); }
+        }
+        return out; };
+      const code = [...args.filter((a, i) => /^-[a-zA-Z]*[ce]$/.test(args[i - 1] || '')), ...p.fed, ...bodies];
+      const script = args.find(a => !a.startsWith('-'));
+      if (script && !here(script)) { try { code.push(fs.readFileSync(path.resolve(at, script), 'utf8').slice(0, 200000)); } catch {} }
+      const changes = targets.some(here)
+        || (/^(cp|mv|ln|install)$/.test(p.first) && here(files[files.length - 1]))
+        || (/^(rm|rmdir|touch|mkdir|chmod|chown|truncate|tee|patch)$/.test(p.first) && files.some(here))
+        || (p.first === 'dd' && args.some(a => a.startsWith('of=') && here(a.slice(3))))
+        || ((p.first === 'sed' || p.first === 'perl') && args.some(a => /^(-[a-zA-Z]*i|--in-place)/.test(a)) && edited().some(here))
+        || (p.first === 'git' && /^(switch|checkout|restore|apply|am|merge|rebase|cherry-pick|revert|reset|pull|commit|rm|mv|clean|stash)$/.test(sub || '') && !(sub === 'stash' && /^(list|show)$/.test(args[args.indexOf('stash') + 1] || '')))
+        || words.some(w => /^--(write|fix)$/.test(w))
+        || (/^(npm|yarn|pnpm|bun)$/.test(p.first) && /^(install|i|ci|add|remove|uninstall|up|upgrade)$/.test(sub || ''))
+        || (/^(python[\d.]*|node|ruby|perl|php|bun|deno)$/.test(p.first) && code.some(t => CODE.test(t)));
+      if (changes) {
+        block(`this Claude Code background session is kept out of this checkout (${away.main}): Claude Code refuses its edits here, and the shell doesn't make them instead: ${p.text}\n${bg.choices(away.main)}`);
+      }
+    }
+  }
+}
+
 if (asks.length) {
   if (process.env.AMK_AUTOPILOT || !(/[\\/]\.claude[\\/]/.test(String(payload.transcript_path || '')) || process.env.CLAUDECODE)) block(`destructive command: ${asks[0]}`);
   process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `scripts/amk/guard.js: ${asks.join('\n')}` } })}\n`);
